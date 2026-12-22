@@ -46,7 +46,7 @@ class DetectedCard {
 /// which is how the effect is performed anyway. It needs reasonable
 /// contrast between the white card face and the background.
 class CardDetector {
-  CardDetector({this.minConfidence = 0.45});
+  CardDetector({this.minConfidence = 0.6});
 
   double minConfidence;
 
@@ -83,24 +83,54 @@ class CardDetector {
     }
     final std = math.sqrt(varSum / grid.length);
 
-    // A card face is near-white. Threshold adapts to scene brightness but
-    // stays in a sane absolute band so a uniformly bright scene (or a dark
-    // one with no card) produces no detection.
-    var threshold = mean + 0.85 * std;
-    threshold = threshold.clamp(135.0, 215.0);
-    // Higher required confidence -> stricter (brighter) threshold.
-    threshold += (minConfidence - 0.45) * 40;
-
-    final bright = Uint8List(gw * gh);
-    var brightCount = 0;
-    for (var i = 0; i < grid.length; i++) {
-      if (grid[i] > threshold) {
-        bright[i] = 1;
-        brightCount++;
+    // A card face is near-white against most backgrounds; a card back is
+    // dark/mid-toned against a lighter table or window. Try both
+    // polarities and keep the more confident, geometrically valid result.
+    // Strict validation is what stops the overlay painting a card over an
+    // empty scene: bright windows/walls fail aspect, fill or texture.
+    DetectedCard? best;
+    for (final brightPolarity in [true, false]) {
+      final result = _detectPolarity(
+        grid, gw, gh, mean, std, width / height,
+        brightPolarity: brightPolarity,
+      );
+      if (result != null &&
+          (best == null || result.confidence > best.confidence)) {
+        best = result;
       }
     }
-    final brightFraction = brightCount / grid.length;
-    if (brightFraction < 0.015 || brightFraction > 0.8) return null;
+    return best;
+  }
+
+  DetectedCard? _detectPolarity(
+    Uint8List grid,
+    int gw,
+    int gh,
+    double mean,
+    double std,
+    double aspect, {
+    required bool brightPolarity,
+  }) {
+    double threshold;
+    if (brightPolarity) {
+      threshold = (mean + 0.85 * std).clamp(135.0, 215.0);
+      threshold += (minConfidence - 0.6) * 40;
+    } else {
+      threshold = (mean - 0.85 * std).clamp(35.0, 125.0);
+      threshold -= (minConfidence - 0.6) * 40;
+    }
+
+    final mask = Uint8List(gw * gh);
+    var maskCount = 0;
+    for (var i = 0; i < grid.length; i++) {
+      final hit = brightPolarity ? grid[i] > threshold : grid[i] < threshold;
+      if (hit) {
+        mask[i] = 1;
+        maskCount++;
+      }
+    }
+    final maskFraction = maskCount / grid.length;
+    if (maskFraction < 0.02 || maskFraction > 0.6) return null;
 
     // Largest 4-connected component (iterative flood fill).
     final label = Int32List(gw * gh);
@@ -108,8 +138,8 @@ class CardDetector {
     var bestSize = 0;
     var currentLabel = 0;
     final stack = <int>[];
-    for (var i = 0; i < bright.length; i++) {
-      if (bright[i] == 0 || label[i] != 0) continue;
+    for (var i = 0; i < mask.length; i++) {
+      if (mask[i] == 0 || label[i] != 0) continue;
       currentLabel++;
       var size = 0;
       stack
@@ -121,19 +151,19 @@ class CardDetector {
         size++;
         final x = p % gw;
         final y = p ~/ gw;
-        if (x > 0 && bright[p - 1] == 1 && label[p - 1] == 0) {
+        if (x > 0 && mask[p - 1] == 1 && label[p - 1] == 0) {
           label[p - 1] = currentLabel;
           stack.add(p - 1);
         }
-        if (x < gw - 1 && bright[p + 1] == 1 && label[p + 1] == 0) {
+        if (x < gw - 1 && mask[p + 1] == 1 && label[p + 1] == 0) {
           label[p + 1] = currentLabel;
           stack.add(p + 1);
         }
-        if (y > 0 && bright[p - gw] == 1 && label[p - gw] == 0) {
+        if (y > 0 && mask[p - gw] == 1 && label[p - gw] == 0) {
           label[p - gw] = currentLabel;
           stack.add(p - gw);
         }
-        if (y < gh - 1 && bright[p + gw] == 1 && label[p + gw] == 0) {
+        if (y < gh - 1 && mask[p + gw] == 1 && label[p + gw] == 0) {
           label[p + gw] = currentLabel;
           stack.add(p + gw);
         }
@@ -145,12 +175,27 @@ class CardDetector {
     }
     if (bestSize == 0) return null;
     final componentFraction = bestSize / grid.length;
-    if (componentFraction < 0.02 || componentFraction > 0.75) return null;
+    if (componentFraction < 0.025 || componentFraction > 0.55) return null;
 
-    // Component points in aspect-corrected coordinates (x scaled by the
-    // frame aspect ratio). Normalised 0..1 coordinates would distort the
-    // card's aspect ratio on any non-square frame, breaking validation.
-    final aspect = width / height;
+    // Texture: a real card face has pips/indices, a back has a printed
+    // pattern. A uniformly bright wall/window patch has almost no internal
+    // variance and is rejected even if its shape is card-like.
+    var compSum = 0.0;
+    for (var i = 0; i < grid.length; i++) {
+      if (label[i] == bestLabel) compSum += grid[i];
+    }
+    final compMean = compSum / bestSize;
+    var compVar = 0.0;
+    for (var i = 0; i < grid.length; i++) {
+      if (label[i] == bestLabel) {
+        final d = grid[i] - compMean;
+        compVar += d * d;
+      }
+    }
+    final compStd = math.sqrt(compVar / bestSize);
+    if (compStd < 8) return null;
+
+    // Component points in aspect-corrected coordinates.
     final points = <Offset>[];
     for (var gy = 0; gy < gh; gy++) {
       for (var gx = 0; gx < gw; gx++) {
@@ -164,17 +209,13 @@ class CardDetector {
     if (hull.length < 4) return null;
     final quad = _approximateQuad(hull);
     if (quad == null) return null;
-    // Validate geometry in aspect-corrected space, then convert the
-    // corners back to normalised image coordinates for the caller.
     final corrected = orderCorners(quad);
     final corners = [
       for (final c in corrected) Offset(c.dx / aspect, c.dy),
     ];
 
-    // Geometric validation (aspect-corrected space; area is scaled by
-    // the aspect ratio, so divide it back out for the fraction checks).
     final quadArea = polygonArea(corrected) / aspect;
-    if (quadArea < 0.02 || quadArea > 0.8) return null;
+    if (quadArea < 0.03 || quadArea > 0.55) return null;
     final edges = [
       for (var i = 0; i < 4; i++)
         (corrected[(i + 1) % 4] - corrected[i]).distance,
@@ -183,14 +224,18 @@ class CardDetector {
     final longEdge = (edges[1] + edges[3]) / 2;
     final ratio = math.min(shortEdge, longEdge) /
         math.max(shortEdge, longEdge);
-    // Standard card ratio is 0.714; allow perspective foreshortening.
-    if (ratio < 0.42 || ratio > 0.92) return null;
+    // Standard card ratio is 0.714; allow modest perspective foreshortening
+    // only. A loose range here is what let room features pass as cards.
+    if (ratio < 0.52 || ratio > 0.85) return null;
     final fill = componentFraction / quadArea;
-    if (fill < 0.62 || fill > 1.15) return null;
+    if (fill < 0.75 || fill > 1.12) return null;
 
     final ratioScore = 1 - ((ratio - 0.714).abs() / 0.714).clamp(0.0, 1.0);
     final fillScore = (1 - (1 - fill).abs()).clamp(0.0, 1.0);
-    final confidence = (0.55 * ratioScore + 0.45 * fillScore).clamp(0.0, 1.0);
+    final textureScore = (compStd / 40).clamp(0.0, 1.0);
+    final confidence =
+        (0.5 * ratioScore + 0.3 * fillScore + 0.2 * textureScore)
+            .clamp(0.0, 1.0);
     if (confidence < minConfidence) return null;
 
     return DetectedCard(
