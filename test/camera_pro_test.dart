@@ -190,6 +190,47 @@ void main() {
       }
       expect(CardDetector().detect(bytes, w, h, w), isNull);
     });
+
+    test('rejects a bright board extending to the frame edges', () {
+      const w = 640, h = 480;
+      // Card-ratio bright rectangle touching the left/top edges, with
+      // sparse spots: a background board, not a presented card.
+      final frame = syntheticFrame(
+        width: w,
+        height: h,
+        isCard: (x, y) => x < 300 && y < 420,
+      );
+      expect(CardDetector().detect(frame, w, h, w), isNull);
+    });
+  });
+
+  group('image-to-preview mapping', () {
+    test('rear camera sensor 90 rotates buffer upright', () {
+      final q = imageToPreviewPoint(
+        const Offset(0, 0),
+        sensorOrientation: 90,
+        isFront: false,
+        mirrorFront: true,
+      );
+      expect(q, const Offset(1, 0));
+    });
+
+    test('front camera sensor 270 rotates then mirrors', () {
+      final q = imageToPreviewPoint(
+        const Offset(0, 0),
+        sensorOrientation: 270,
+        isFront: true,
+        mirrorFront: true,
+      );
+      expect(q, const Offset(1, 1));
+      final centre = imageToPreviewPoint(
+        const Offset(0.5, 0.5),
+        sensorOrientation: 270,
+        isFront: true,
+        mirrorFront: true,
+      );
+      expect(centre, const Offset(0.5, 0.5));
+    });
   });
 
   group('magic flow', () {
