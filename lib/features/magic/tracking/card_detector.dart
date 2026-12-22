@@ -177,23 +177,11 @@ class CardDetector {
     final componentFraction = bestSize / grid.length;
     if (componentFraction < 0.025 || componentFraction > 0.55) return null;
 
-    // Texture: a real card face has pips/indices, a back has a printed
-    // pattern. A uniformly bright wall/window patch has almost no internal
-    // variance and is rejected even if its shape is card-like.
     var compSum = 0.0;
     for (var i = 0; i < grid.length; i++) {
       if (label[i] == bestLabel) compSum += grid[i];
     }
     final compMean = compSum / bestSize;
-    var compVar = 0.0;
-    for (var i = 0; i < grid.length; i++) {
-      if (label[i] == bestLabel) {
-        final d = grid[i] - compMean;
-        compVar += d * d;
-      }
-    }
-    final compStd = math.sqrt(compVar / bestSize);
-    if (compStd < 8) return null;
 
     // Component points in aspect-corrected coordinates.
     final points = <Offset>[];
@@ -209,13 +197,21 @@ class CardDetector {
     if (hull.length < 4) return null;
     final quad = _approximateQuad(hull);
     if (quad == null) return null;
-    final corrected = orderCorners(quad);
+    final ordered = orderCorners(quad);
+    // Pip/index holes erode the bright component at the card edges, so
+    // the hull sits slightly inside the true card. Expand a touch about
+    // the centroid so the overlay covers the whole physical card.
+    final quadCentroid = centroidOf(ordered);
+    final corrected = [
+      for (final c in ordered)
+        quadCentroid + (c - quadCentroid) * 1.05,
+    ];
     final corners = [
       for (final c in corrected) Offset(c.dx / aspect, c.dy),
     ];
 
     final quadArea = polygonArea(corrected) / aspect;
-    if (quadArea < 0.03 || quadArea > 0.55) return null;
+    if (quadArea < 0.03 || quadArea > 0.45) return null;
     final edges = [
       for (var i = 0; i < 4; i++)
         (corrected[(i + 1) % 4] - corrected[i]).distance,
@@ -230,9 +226,56 @@ class CardDetector {
     final fill = componentFraction / quadArea;
     if (fill < 0.75 || fill > 1.12) return null;
 
+    // The whole card must be inside the frame. A background board/wall
+    // rectangle extends to (or beyond) the frame edges; a presented card
+    // does not. This rejects the classic false lock onto a white board.
+    for (final c in corners) {
+      if (c.dx < 0.015 || c.dx > 0.985 || c.dy < 0.015 || c.dy > 0.985) {
+        return null;
+      }
+    }
+
+    // Interior print check: inside the quad there must be a meaningful
+    // fraction of strongly contrasting pixels - pips/indices on a face,
+    // the printed pattern on a back. A plain board has almost none.
+    // Sample a shrunken quad so the background ring around the card
+    // cannot masquerade as interior print.
+    final cornerCentroid = centroidOf(corners);
+    final innerQuad = [
+      for (final c in corners) cornerCentroid + (c - cornerCentroid) * 0.9,
+    ];
+    var inside = 0;
+    var contrast = 0;
+    var insideSum = 0.0;
+    var insideSqSum = 0.0;
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        final px = (gx + 0.5) / gw;
+        final py = (gy + 0.5) / gh;
+        if (!_insideQuad(px, py, innerQuad)) continue;
+        inside++;
+        final v = grid[gy * gw + gx];
+        insideSum += v;
+        insideSqSum += v * v;
+        final isContrast =
+            brightPolarity ? v < compMean - 55 : v > compMean + 55;
+        if (isContrast) contrast++;
+      }
+    }
+    if (inside == 0) return null;
+    // Texture over the whole interior (print included): a real card has
+    // substantial internal variance; a plain board/wall does not.
+    final insideMean = insideSum / inside;
+    final insideStd =
+        math.sqrt((insideSqSum / inside - insideMean * insideMean)
+            .clamp(0.0, double.infinity));
+    if (insideStd < 14) return null;
+    final contrastFraction = contrast / inside;
+    if (contrastFraction < 0.02 || contrastFraction > 0.5) return null;
+
     final ratioScore = 1 - ((ratio - 0.714).abs() / 0.714).clamp(0.0, 1.0);
     final fillScore = (1 - (1 - fill).abs()).clamp(0.0, 1.0);
-    final textureScore = (compStd / 40).clamp(0.0, 1.0);
+    final textureScore = (insideStd / 40).clamp(0.0, 1.0);
     final confidence =
         (0.5 * ratioScore + 0.3 * fillScore + 0.2 * textureScore)
             .clamp(0.0, 1.0);
@@ -243,6 +286,24 @@ class CardDetector {
       confidence: confidence,
       areaFraction: quadArea,
     );
+  }
+
+  /// Point-in-convex-quad test (corners ordered clockwise).
+  bool _insideQuad(double x, double y, List<Offset> quad) {
+    var sign = 0;
+    for (var i = 0; i < 4; i++) {
+      final a = quad[i];
+      final b = quad[(i + 1) % 4];
+      final cross = (b.dx - a.dx) * (y - a.dy) - (b.dy - a.dy) * (x - a.dx);
+      if (cross == 0) continue;
+      final s = cross > 0 ? 1 : -1;
+      if (sign == 0) {
+        sign = s;
+      } else if (s != sign) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Andrew's monotone chain convex hull.
