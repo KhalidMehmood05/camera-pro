@@ -58,6 +58,15 @@ class MagicSettingsScreen extends StatelessWidget {
                     s.update((x) => x.revealShowsOriginal = v),
               ),
               SwitchListTile(
+                title: const Text('Show diagnostics'),
+                subtitle: const Text(
+                  'Draws tracked corners and confidence on the camera '
+                  'screen for tuning. Turn off before performing.',
+                ),
+                value: s.showDiagnostics,
+                onChanged: (v) => s.update((x) => x.showDiagnostics = v),
+              ),
+              SwitchListTile(
                 title: const Text('Rotate replacement 180°'),
                 subtitle: const Text('For cards presented upside down'),
                 value: s.overlayFlip180,
