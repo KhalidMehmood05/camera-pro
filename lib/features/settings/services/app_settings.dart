@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
 
 import '../../magic/models/playing_card.dart';
 
@@ -10,10 +10,13 @@ enum TriggerMode { countdown, movement }
 enum MovementDirection { any, left, right, up, down }
 
 /// All persisted configuration: ordinary camera settings plus the concealed
-/// performance settings. Stored as one JSON document in SharedPreferences so
-/// it survives restarts and works fully offline.
+/// performance settings. Stored as one JSON document in Android
+/// SharedPreferences (via a small platform channel in MainActivity, so the
+/// app needs no settings plugin and no native-assets build hooks) so it
+/// survives restarts and works fully offline.
 class AppSettings extends ChangeNotifier {
   static const _key = 'camera_pro_settings_v1';
+  static const _channel = MethodChannel('com.khalid.camerapro/settings');
 
   // ---- Normal camera ----
   /// 0 medium, 1 high, 2 veryHigh, 3 ultraHigh, 4 max (camera plugin presets).
@@ -136,8 +139,14 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_key);
+    String? raw;
+    try {
+      raw = await _channel.invokeMethod<String>('getString', {'key': _key});
+    } on MissingPluginException {
+      raw = null; // Tests / non-Android hosts: defaults apply.
+    } on PlatformException {
+      raw = null;
+    }
     if (raw != null) {
       try {
         applyJson(jsonDecode(raw) as Map<String, dynamic>);
@@ -152,7 +161,15 @@ class AppSettings extends ChangeNotifier {
   Future<void> update(void Function(AppSettings s) change) async {
     change(this);
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_key, jsonEncode(toJson()));
+    try {
+      await _channel.invokeMethod<void>('setString', {
+        'key': _key,
+        'value': jsonEncode(toJson()),
+      });
+    } on MissingPluginException {
+      // Tests / non-Android hosts: nothing to persist to.
+    } on PlatformException {
+      // Persistence failure must not crash the settings UI.
+    }
   }
 }
