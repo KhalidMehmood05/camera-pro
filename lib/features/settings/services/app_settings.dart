@@ -46,6 +46,9 @@ class AppSettings extends ChangeNotifier {
   /// Rotate the replacement 180 degrees (for cards presented upside down).
   bool overlayFlip180 = false;
 
+  /// Draw detection diagnostics (corners/confidence) for tuning.
+  bool showDiagnostics = false;
+
   String originalCardId = 'ace_spades';
   String replacementCardId = 'king_hearts';
 
@@ -90,6 +93,7 @@ class AppSettings extends ChangeNotifier {
         'revealAsBack': revealAsBack,
         'backIsRed': backIsRed,
         'overlayFlip180': overlayFlip180,
+        'showDiagnostics': showDiagnostics,
         'originalCardId': originalCardId,
         'replacementCardId': replacementCardId,
         'triggerMode': triggerMode.name,
@@ -119,6 +123,7 @@ class AppSettings extends ChangeNotifier {
     revealAsBack = j['revealAsBack'] as bool? ?? revealAsBack;
     backIsRed = j['backIsRed'] as bool? ?? backIsRed;
     overlayFlip180 = j['overlayFlip180'] as bool? ?? overlayFlip180;
+    showDiagnostics = j['showDiagnostics'] as bool? ?? showDiagnostics;
     originalCardId = j['originalCardId'] as String? ?? originalCardId;
     replacementCardId = j['replacementCardId'] as String? ?? replacementCardId;
     triggerMode = TriggerMode.values.firstWhere(
