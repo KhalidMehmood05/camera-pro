@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -102,6 +101,3 @@ class MagicController extends ChangeNotifier {
   }
 }
 
-extension on Offset {
-  Offset operator /(double d) => Offset(dx / d, dy / d);
-}
