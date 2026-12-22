@@ -234,14 +234,24 @@ void main() {
 
     test('rejects a bright board extending to the frame edges', () {
       const w = 640, h = 480;
-      // Card-ratio bright rectangle touching the left/top edges, with
-      // sparse spots: a background board, not a presented card.
-      final frame = syntheticFrame(
-        width: w,
-        height: h,
-        isCard: (x, y) => x < 300 && y < 420,
-      );
-      expect(CardDetector().detect(frame, w, h, w), isNull);
+      // Cream board filling the frame, dark border at the edges, a few
+      // irregular spots: no card present, nothing may be detected.
+      final bytes = Uint8List(w * h)..fillRange(0, w * h, 225);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          if (x < 20 || x > w - 20 || y < 20 || y > h - 20) {
+            bytes[y * w + x] = 90;
+          }
+        }
+      }
+      for (final (cx, cy) in [(150, 120), (420, 200), (260, 340)]) {
+        for (var y = cy - 8; y < cy + 8; y++) {
+          for (var x = cx - 8; x < cx + 8; x++) {
+            bytes[y * w + x] = 150;
+          }
+        }
+      }
+      expect(CardDetector().detect(bytes, w, h, w), isNull);
     });
   });
 
