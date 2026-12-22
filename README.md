@@ -111,8 +111,12 @@ lib/
 
 ## Build
 
-Requirements: Flutter 3.27+ (Dart 3.6+), JDK 17, Android SDK
-(platform 35). Minimum Android version: 8.0 (API 26).
+Requirements: Flutter 3.47.8, JDK 21, Android SDK platform 36.
+Android build tools are pinned to Gradle 8.14.3 / AGP 8.13.2 /
+Kotlin 2.3.20 (stable AGP 8.x; Flutter 3.47 minimums are Gradle 8.14,
+AGP 8.11.1, Kotlin 2.2.20). Minimum Android version: 8.0 (API 26).
+CI (`.github/workflows/android-build.yml`) runs clean, pub get,
+analyze, test and a debug APK build on every push to main.
 
 ```bash
 flutter pub get
