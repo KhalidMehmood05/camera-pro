@@ -27,9 +27,9 @@ Open **Settings** and tap the **Camera Pro / Version 1.0.0** row
 This opens the hidden **Advanced** screen:
 
 1. Enable **performance mode**.
-2. Choose the **original card** (the physical card you will present) and
-   the **replacement card** from the full 52-card library. Optionally
-   reveal as a red/blue card back instead.
+2. Choose the **card shown on screen** from the full 52-card library.
+   Optionally choose a different card to draw after the trigger instead
+   of revealing the real card, or reveal as a red/blue card back.
 3. Pick a trigger:
    - **Countdown** – the transformation fires automatically after the
      configured delay (1/2/3/5/10 s or custom) once the card is tracked
@@ -37,11 +37,14 @@ This opens the hidden **Advanced** screen:
    - **Movement** – move the card deliberately (direction, sensitivity and
      minimum distance are configurable). A second movement after the
      cooldown transforms it back, ready for the next performance.
-4. Return to the camera and present the card. The replacement is warped
-   onto the physical card with a perspective homography and follows it as
-   it moves, with corner smoothing to avoid flicker. If tracking is lost,
-   the overlay disappears rather than rendering in the wrong place, and
-   after the lost-card timeout the effect resets for reacquisition.
+4. Return to the camera. With no card in view it is a plain camera.
+   Present a card (face against a darker background, or back against a
+   lighter one): once tracked stably, the selected card is warped onto it
+   with a perspective homography and follows it as it moves. When the
+   trigger fires, the overlay disappears and the **real card** is what
+   the camera shows (default), ready for you to turn it over. If tracking
+   is lost, the overlay disappears rather than rendering in the wrong
+   place, and after the lost-card timeout the effect resets.
 
 Settings persist across restarts (SharedPreferences).
 
