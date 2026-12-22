@@ -65,6 +65,13 @@ prefer an IDE; run/debug from there works the same.
   move the Flutter SDK to `C:\flutter` (update PATH and VS Code's
   `dart.flutterSdkPath`), set the `PUB_CACHE` environment variable to
   `D:\PubCache`, and keep the project at e.g. `D:\CameraPro`.
+- **`this and base files have different roots` / Kotlin daemon crash** —
+  happens when the project is on a different Windows drive than the pub
+  cache (e.g. project on `D:`, pub cache on `C:`). Already fixed in this
+  project via `kotlin.incremental=false` in `android/gradle.properties`.
+  If the Gradle daemon also reports insufficient memory, close other
+  heavy apps and re-run; delete any `hs_err_pid*.log` files left in
+  `android/`.
 - **"Flutter support for your project's Gradle/AGP version will soon be
   dropped" warnings** — expected on Flutter 3.47 with the pinned
   Gradle 8.14.3 / AGP 8.13.2 (stable AGP 8.x). They are warnings, not
