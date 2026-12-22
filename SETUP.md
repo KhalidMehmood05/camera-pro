@@ -47,12 +47,14 @@ prefer an IDE; run/debug from there works the same.
    ("Camera Pro" album).
 3. Open **Settings** (gear icon) and tap the **Camera Pro / Version 1.0.0**
    row **seven times** to open the concealed Advanced screen.
-4. Enable **performance mode**, pick original/replacement cards, choose
-   Countdown (start with 3 s), go back to the camera, and present the
-   original card face to the rear camera against a darker background,
-   roughly upright and filling a good part of the frame.
-5. Try Movement mode: move the card deliberately sideways to transform,
-   move again after the cooldown to transform back.
+4. Enable **performance mode**, pick the card to show on screen, choose
+   Countdown (start with 3 s), go back to the camera. No card in view =
+   plain camera. Present a card face against a darker background (or the
+   back against a lighter one), roughly upright, filling a good part of
+   the frame: the selected card appears in its place. After the
+   countdown the overlay vanishes and the real card shows.
+5. Try Movement mode: move the card deliberately sideways to trigger the
+   reveal, move again after the cooldown to bring the selected card back.
 
 ## Troubleshooting
 
