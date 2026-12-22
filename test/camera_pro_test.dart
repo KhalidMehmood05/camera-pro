@@ -191,6 +191,47 @@ void main() {
       expect(CardDetector().detect(bytes, w, h, w), isNull);
     });
 
+    test('detects a white card on a cream background (low contrast)', () {
+      const w = 640, h = 480;
+      // Card 235 on board 212: brightness thresholding merges them, the
+      // edge contour must still find the card.
+      final frame = syntheticFrame(
+        width: w,
+        height: h,
+        background: 212,
+        card: 238,
+        isCard: (x, y) => x >= 220 && x < 420 && y >= 90 && y < 370,
+      );
+      final result = CardDetector().detect(frame, w, h, w);
+      expect(result, isNotNull);
+      expect(result!.centroid.dx, closeTo(0.5, 0.05));
+      expect(result.centroid.dy, closeTo(230 / h, 0.05));
+    });
+
+    test('finds card in front of a bordered cream board', () {
+      const w = 640, h = 480;
+      final bytes = Uint8List(w * h)..fillRange(0, w * h, 212);
+      // Red-ish board border (dark in luminance) near frame edges.
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          if (x < 24 || x > w - 24 || y < 24 || y > h - 24) {
+            bytes[y * w + x] = 90;
+          }
+        }
+      }
+      // White card with pips, centre-right, overlapping nothing else.
+      for (var y = 100; y < 380; y++) {
+        for (var x = 300; x < 500; x++) {
+          bytes[y * w + x] =
+              (x % 44 < 14 && y % 44 < 14) ? 80 : 238;
+        }
+      }
+      final result = CardDetector().detect(bytes, w, h, w);
+      expect(result, isNotNull);
+      expect(result!.centroid.dx, closeTo(400 / w, 0.06));
+      expect(result.centroid.dy, closeTo(240 / h, 0.06));
+    });
+
     test('rejects a bright board extending to the frame edges', () {
       const w = 640, h = 480;
       // Card-ratio bright rectangle touching the left/top edges, with
