@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../magic/engine/homography.dart';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -223,24 +224,16 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  /// Maps a normalised image-stream point to normalised preview space,
-  /// accounting for sensor rotation (portrait-locked) and front-camera
-  /// mirroring.
+  /// Maps a normalised image-stream point to normalised preview space
+  /// (portrait-locked; see imageToPreviewPoint for the derivation).
   Offset _imageToPreviewPoint(Offset p) {
     final description = _cameras[_cameraIndex];
-    final sensor = description.sensorOrientation;
-    final isFront = description.lensDirection == CameraLensDirection.front;
-    final rotation = isFront ? (360 - sensor) % 360 : sensor % 360;
-    var q = switch (rotation) {
-      90 => Offset(1 - p.dy, p.dx),
-      180 => Offset(1 - p.dx, 1 - p.dy),
-      270 => Offset(p.dy, 1 - p.dx),
-      _ => p,
-    };
-    if (isFront && settings.mirrorFrontCamera) {
-      q = Offset(1 - q.dx, q.dy);
-    }
-    return q;
+    return imageToPreviewPoint(
+      p,
+      sensorOrientation: description.sensorOrientation,
+      isFront: description.lensDirection == CameraLensDirection.front,
+      mirrorFront: settings.mirrorFrontCamera,
+    );
   }
 
   Future<void> _capture() async {
