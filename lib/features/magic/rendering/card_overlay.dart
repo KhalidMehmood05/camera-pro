@@ -96,3 +96,89 @@ class CardOverlay extends StatelessWidget {
     );
   }
 }
+
+/// Tuning overlay: tracked quad + detector state. Only shown when the
+/// hidden diagnostics setting is on; never during a performance.
+class DiagnosticsOverlay extends StatelessWidget {
+  const DiagnosticsOverlay({
+    super.key,
+    required this.controller,
+    required this.previewRect,
+  });
+
+  final MagicController controller;
+  final Rect previewRect;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final corners = controller.corners;
+        return IgnorePointer(
+          child: Stack(
+            children: [
+              if (corners != null)
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _QuadPainter([
+                      for (final c in corners)
+                        Offset(
+                          previewRect.left + c.dx * previewRect.width,
+                          previewRect.top + c.dy * previewRect.height,
+                        ),
+                    ]),
+                  ),
+                ),
+              Positioned(
+                left: 12,
+                top: 90,
+                child: ColoredBox(
+                  color: Colors.black54,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Text(
+                      'conf ${controller.confidence.toStringAsFixed(2)} '
+                      'stable ${controller.stableFrames} '
+                      'revealed ${controller.revealed} '
+                      'overlay ${controller.overlayVisible}',
+                      style: const TextStyle(
+                        color: Colors.limeAccent,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _QuadPainter extends CustomPainter {
+  _QuadPainter(this.points);
+  final List<Offset> points;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.limeAccent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    final path = Path()..moveTo(points[0].dx, points[0].dy);
+    for (final p in points.skip(1)) {
+      path.lineTo(p.dx, p.dy);
+    }
+    path.close();
+    canvas.drawPath(path, paint);
+    for (final p in points) {
+      canvas.drawCircle(p, 6, Paint()..color = Colors.redAccent);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_QuadPainter old) => old.points != points;
+}
