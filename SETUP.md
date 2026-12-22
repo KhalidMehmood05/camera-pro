@@ -2,9 +2,12 @@
 
 ## Requirements
 
-- Flutter 3.27 or newer (`flutter --version`), Dart 3.6+
-- JDK 17 (the one bundled with Android Studio works)
-- Android SDK with platform 35, accepted licenses
+- Flutter 3.47.8 (verified; 3.47.x should work), Dart 3.13+
+- JDK 21 (17 also satisfies AGP; 21 is what this was verified with)
+- Android SDK with platform 36, accepted licenses
+- Gradle 8.14.3 / AGP 8.13.2 / Kotlin 2.3.20 (pinned in the project;
+  do not downgrade - Flutter 3.47 requires Gradle >= 8.14, AGP >= 8.11.1,
+  Kotlin >= 2.2.20)
   (`flutter doctor` should show no Android toolchain errors)
 - An Android phone (Android 8.0 / API 26 or newer) with USB debugging on,
   or an emulator. **A physical phone is strongly recommended** — emulator
@@ -53,9 +56,11 @@ prefer an IDE; run/debug from there works the same.
 
 ## Troubleshooting
 
-- **`flutter pub get` fails on SDK version** — your Flutter is older than
-  3.27. Run `flutter upgrade`.
-- **Gradle/JDK errors** — use JDK 17; check `flutter doctor -v` points at
+- **Gradle/AGP/Kotlin version errors** — the project pins Gradle 8.14.3,
+  AGP 8.13.2 and Kotlin 2.3.20 for Flutter 3.47. If you upgrade Flutter
+  to 3.50+, AGP 9 becomes mandatory and this configuration must be
+  migrated; do not use `--android-skip-build-dependency-validation`.
+- **Gradle/JDK errors** — use JDK 21; check `flutter doctor -v` points at
   the right Java. Delete `android/.gradle` and `build/` and retry after
   changing JDKs.
 - **Overlay never appears** — the card face must be brighter than the
