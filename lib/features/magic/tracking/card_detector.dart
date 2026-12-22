@@ -99,7 +99,229 @@ class CardDetector {
         best = result;
       }
     }
+    // Fallback: edge-based detection. A white card on a cream board/wall
+    // has almost no brightness contrast, so polarity thresholding merges
+    // card and background - but the card's outline is still a strong
+    // closed contour. Find contours, fit quads, validate geometry.
+    best ??= _detectEdges(grid, gw, gh, width / height);
     return best;
+  }
+
+  DetectedCard? _detectEdges(Uint8List grid, int gw, int gh, double aspect) {
+    // Light 3x3 blur to suppress sensor noise before gradients.
+    final blur = Uint8List(gw * gh);
+    for (var y = 0; y < gh; y++) {
+      for (var x = 0; x < gw; x++) {
+        var s = 0, n = 0;
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            final xx = x + dx, yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+            s += grid[yy * gw + xx];
+            n++;
+          }
+        }
+        blur[y * gw + x] = s ~/ n;
+      }
+    }
+    // Gradient magnitude + adaptive threshold.
+    final grad = Float64List(gw * gh);
+    var gSum = 0.0;
+    for (var y = 1; y < gh - 1; y++) {
+      for (var x = 1; x < gw - 1; x++) {
+        final gx = blur[y * gw + x + 1] - blur[y * gw + x - 1];
+        final gy = blur[(y + 1) * gw + x] - blur[(y - 1) * gw + x];
+        final m = (gx.abs() + gy.abs()).toDouble();
+        grad[y * gw + x] = m;
+        gSum += m;
+      }
+    }
+    final gMean = gSum / grad.length;
+    var gVar = 0.0;
+    for (final m in grad) {
+      final d = m - gMean;
+      gVar += d * d;
+    }
+    final gStd = math.sqrt(gVar / grad.length);
+    final threshold = (gMean + 1.2 * gStd).clamp(14.0, 55.0);
+
+    var edges = Uint8List(gw * gh);
+    for (var i = 0; i < grad.length; i++) {
+      if (grad[i] > threshold) edges[i] = 1;
+    }
+    // Dilate once to close small gaps in the card outline.
+    final dilated = Uint8List.fromList(edges);
+    for (var y = 0; y < gh; y++) {
+      for (var x = 0; x < gw; x++) {
+        if (edges[y * gw + x] == 0) continue;
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            final xx = x + dx, yy = y + dy;
+            if (xx >= 0 && yy >= 0 && xx < gw && yy < gh) {
+              dilated[yy * gw + xx] = 1;
+            }
+          }
+        }
+      }
+    }
+    edges = dilated;
+
+    // Connected components of edge pixels (8-connected: outlines are
+    // diagonal). Evaluate the largest few as candidate card outlines.
+    final label = Int32List(gw * gh);
+    final components = <int, List<int>>{};
+    var current = 0;
+    final stack = <int>[];
+    for (var i = 0; i < edges.length; i++) {
+      if (edges[i] == 0 || label[i] != 0) continue;
+      current++;
+      final members = <int>[];
+      stack
+        ..clear()
+        ..add(i);
+      label[i] = current;
+      while (stack.isNotEmpty) {
+        final p = stack.removeLast();
+        members.add(p);
+        final x = p % gw, y = p ~/ gw;
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            final xx = x + dx, yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+            final q = yy * gw + xx;
+            if (edges[q] == 1 && label[q] == 0) {
+              label[q] = current;
+              stack.add(q);
+            }
+          }
+        }
+      }
+      if (members.length >= 60) components[current] = members;
+    }
+    final sorted = components.values.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+
+    DetectedCard? best;
+    for (final members in sorted.take(8)) {
+      final result = _quadFromOutline(members, grid, edges, gw, gh, aspect);
+      if (result != null &&
+          (best == null || result.confidence > best.confidence)) {
+        best = result;
+      }
+    }
+    return best;
+  }
+
+  /// Validates one edge component as a card outline: hull -> quad ->
+  /// geometry, frame margin, perimeter edge support, interior print.
+  DetectedCard? _quadFromOutline(
+    List<int> members,
+    Uint8List grid,
+    Uint8List edges,
+    int gw,
+    int gh,
+    double aspect,
+  ) {
+    final points = [
+      for (final p in members)
+        Offset(((p % gw) + 0.5) / gw * aspect, ((p ~/ gw) + 0.5) / gh),
+    ];
+    final hull = _convexHull(points);
+    if (hull.length < 4) return null;
+    final quad = _approximateQuad(hull);
+    if (quad == null) return null;
+    final corrected = orderCorners(quad);
+    final corners = [
+      for (final c in corrected) Offset(c.dx / aspect, c.dy),
+    ];
+    final quadArea = polygonArea(corrected) / aspect;
+    if (quadArea < 0.03 || quadArea > 0.45) return null;
+    final edgeLens = [
+      for (var i = 0; i < 4; i++)
+        (corrected[(i + 1) % 4] - corrected[i]).distance,
+    ];
+    final shortEdge = (edgeLens[0] + edgeLens[2]) / 2;
+    final longEdge = (edgeLens[1] + edgeLens[3]) / 2;
+    final ratio =
+        math.min(shortEdge, longEdge) / math.max(shortEdge, longEdge);
+    if (ratio < 0.52 || ratio > 0.85) return null;
+    for (final c in corners) {
+      if (c.dx < 0.015 || c.dx > 0.985 || c.dy < 0.015 || c.dy > 0.985) {
+        return null;
+      }
+    }
+
+    // Perimeter support: most of the quad boundary must sit on real
+    // edge pixels (within 2 grid cells), not be an invented hull.
+    var supported = 0, sampled = 0;
+    for (var i = 0; i < 4; i++) {
+      final a = corners[i], b = corners[(i + 1) % 4];
+      const steps = 40;
+      for (var s = 0; s <= steps; s++) {
+        final px = a.dx + (b.dx - a.dx) * s / steps;
+        final py = a.dy + (b.dy - a.dy) * s / steps;
+        final cx = (px * gw).round(), cy = (py * gh).round();
+        sampled++;
+        var found = false;
+        for (var dy = -2; dy <= 2 && !found; dy++) {
+          for (var dx = -2; dx <= 2; dx++) {
+            final xx = cx + dx, yy = cy + dy;
+            if (xx >= 0 && yy >= 0 && xx < gw && yy < gh &&
+                edges[yy * gw + xx] == 1) {
+              found = true;
+              break;
+            }
+          }
+        }
+        if (found) supported++;
+      }
+    }
+    final support = supported / sampled;
+    if (support < 0.55) return null;
+
+    // Interior print + texture, sampled on a shrunken quad.
+    final centroid = centroidOf(corners);
+    final inner = [
+      for (final c in corners) centroid + (c - centroid) * 0.9,
+    ];
+    var inside = 0;
+    var sum = 0.0, sqSum = 0.0;
+    final values = <int>[];
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        if (!_insideQuad((gx + 0.5) / gw, (gy + 0.5) / gh, inner)) {
+          continue;
+        }
+        final v = grid[gy * gw + gx];
+        inside++;
+        sum += v;
+        sqSum += v * v;
+        values.add(v);
+      }
+    }
+    if (inside < 40) return null;
+    final mean = sum / inside;
+    final std = math.sqrt(
+        (sqSum / inside - mean * mean).clamp(0.0, double.infinity));
+    if (std < 12) return null;
+    var contrast = 0;
+    for (final v in values) {
+      if ((v - mean).abs() > 45) contrast++;
+    }
+    final contrastFraction = contrast / inside;
+    if (contrastFraction < 0.015 || contrastFraction > 0.55) return null;
+
+    final ratioScore = 1 - ((ratio - 0.714).abs() / 0.714).clamp(0.0, 1.0);
+    final textureScore = (std / 40).clamp(0.0, 1.0);
+    final confidence =
+        (0.35 * ratioScore + 0.4 * support + 0.25 * textureScore)
+            .clamp(0.0, 1.0);
+    if (confidence < minConfidence - 0.08) return null;
+    return DetectedCard(
+      corners: corners,
+      confidence: confidence,
+      areaFraction: quadArea,
+    );
   }
 
   DetectedCard? _detectPolarity(
