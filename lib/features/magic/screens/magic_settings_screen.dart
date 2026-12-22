@@ -40,20 +40,22 @@ class MagicSettingsScreen extends StatelessWidget {
                     : null,
               ),
               SwitchListTile(
-                title: const Text('Replacement overlay'),
+                title: const Text('Card overlay'),
                 value: s.overlayEnabled,
                 onChanged: s.magicEnabled
                     ? (v) => s.update((x) => x.overlayEnabled = v)
                     : null,
               ),
               SwitchListTile(
-                title: const Text('Mask original before reveal'),
+                title: const Text('After trigger, show the real card'),
                 subtitle: const Text(
-                  'Draw the original card over the physical card until the '
-                  'transformation. Off shows the real card until then.',
+                  'The selected card is shown while the card is presented; '
+                  'when the trigger fires the overlay disappears and the '
+                  'real card shows. Off draws the replacement card instead.',
                 ),
-                value: s.maskOriginal,
-                onChanged: (v) => s.update((x) => x.maskOriginal = v),
+                value: s.revealShowsOriginal,
+                onChanged: (v) =>
+                    s.update((x) => x.revealShowsOriginal = v),
               ),
               SwitchListTile(
                 title: const Text('Rotate replacement 180°'),
@@ -63,12 +65,12 @@ class MagicSettingsScreen extends StatelessWidget {
               ),
               _section('Cards'),
               CardChoiceTile(
-                title: 'Original card',
+                title: 'Card shown on screen',
                 card: s.originalCard,
                 onChanged: (c) => s.update((x) => x.originalCardId = c.id),
               ),
               CardChoiceTile(
-                title: 'Replacement card',
+                title: 'Card after trigger (optional)',
                 card: s.replacementCard,
                 onChanged: (c) =>
                     s.update((x) => x.replacementCardId = c.id),
