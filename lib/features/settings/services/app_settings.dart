@@ -1,0 +1,158 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../magic/models/playing_card.dart';
+
+enum TriggerMode { countdown, movement }
+
+enum MovementDirection { any, left, right, up, down }
+
+/// All persisted configuration: ordinary camera settings plus the concealed
+/// performance settings. Stored as one JSON document in SharedPreferences so
+/// it survives restarts and works fully offline.
+class AppSettings extends ChangeNotifier {
+  static const _key = 'camera_pro_settings_v1';
+
+  // ---- Normal camera ----
+  /// 0 medium, 1 high, 2 veryHigh, 3 ultraHigh, 4 max (camera plugin presets).
+  int resolutionIndex = 2;
+  bool showGrid = false;
+  bool saveToGallery = true;
+  bool mirrorFrontCamera = true;
+
+  // ---- Concealed performance system ----
+  bool magicEnabled = false;
+  bool trackingEnabled = true;
+  bool overlayEnabled = true;
+
+  /// Draw the configured original card over the physical card before the
+  /// reveal. Off by default: the real card shows until the transformation.
+  bool maskOriginal = false;
+
+  /// Reveal the card back instead of the replacement face.
+  bool revealAsBack = false;
+  bool backIsRed = false;
+
+  /// Rotate the replacement 180 degrees (for cards presented upside down).
+  bool overlayFlip180 = false;
+
+  String originalCardId = 'ace_spades';
+  String replacementCardId = 'king_hearts';
+
+  TriggerMode triggerMode = TriggerMode.countdown;
+  double countdownSeconds = 3;
+
+  MovementDirection movementDirection = MovementDirection.any;
+
+  /// 0..1, higher = smaller movements trigger.
+  double movementSensitivity = 0.5;
+
+  /// Minimum centroid travel, as a fraction of frame width.
+  double movementDistance = 0.08;
+  double cooldownSeconds = 1.5;
+
+  /// Minimum detector confidence (0..1) before a card is trusted.
+  double detectionConfidence = 0.45;
+
+  /// 0..1 corner smoothing; higher is steadier but laggier.
+  double smoothing = 0.55;
+
+  /// Seconds of lost tracking before the effect resets.
+  double lostTimeoutSeconds = 2.5;
+  bool autoReacquire = true;
+
+  /// Frames per second fed to the detector (throttled for battery/heat).
+  int processingFps = 12;
+
+  PlayingCard get originalCard => PlayingCard.fromId(originalCardId);
+  PlayingCard get replacementCard => PlayingCard.fromId(replacementCardId);
+
+  Map<String, Object?> toJson() => {
+        'resolutionIndex': resolutionIndex,
+        'showGrid': showGrid,
+        'saveToGallery': saveToGallery,
+        'mirrorFrontCamera': mirrorFrontCamera,
+        'magicEnabled': magicEnabled,
+        'trackingEnabled': trackingEnabled,
+        'overlayEnabled': overlayEnabled,
+        'maskOriginal': maskOriginal,
+        'revealAsBack': revealAsBack,
+        'backIsRed': backIsRed,
+        'overlayFlip180': overlayFlip180,
+        'originalCardId': originalCardId,
+        'replacementCardId': replacementCardId,
+        'triggerMode': triggerMode.name,
+        'countdownSeconds': countdownSeconds,
+        'movementDirection': movementDirection.name,
+        'movementSensitivity': movementSensitivity,
+        'movementDistance': movementDistance,
+        'cooldownSeconds': cooldownSeconds,
+        'detectionConfidence': detectionConfidence,
+        'smoothing': smoothing,
+        'lostTimeoutSeconds': lostTimeoutSeconds,
+        'autoReacquire': autoReacquire,
+        'processingFps': processingFps,
+      };
+
+  void applyJson(Map<String, dynamic> j) {
+    resolutionIndex = (j['resolutionIndex'] as num?)?.toInt() ?? resolutionIndex;
+    showGrid = j['showGrid'] as bool? ?? showGrid;
+    saveToGallery = j['saveToGallery'] as bool? ?? saveToGallery;
+    mirrorFrontCamera = j['mirrorFrontCamera'] as bool? ?? mirrorFrontCamera;
+    magicEnabled = j['magicEnabled'] as bool? ?? magicEnabled;
+    trackingEnabled = j['trackingEnabled'] as bool? ?? trackingEnabled;
+    overlayEnabled = j['overlayEnabled'] as bool? ?? overlayEnabled;
+    maskOriginal = j['maskOriginal'] as bool? ?? maskOriginal;
+    revealAsBack = j['revealAsBack'] as bool? ?? revealAsBack;
+    backIsRed = j['backIsRed'] as bool? ?? backIsRed;
+    overlayFlip180 = j['overlayFlip180'] as bool? ?? overlayFlip180;
+    originalCardId = j['originalCardId'] as String? ?? originalCardId;
+    replacementCardId = j['replacementCardId'] as String? ?? replacementCardId;
+    triggerMode = TriggerMode.values.firstWhere(
+      (e) => e.name == j['triggerMode'],
+      orElse: () => triggerMode,
+    );
+    countdownSeconds =
+        (j['countdownSeconds'] as num?)?.toDouble() ?? countdownSeconds;
+    movementDirection = MovementDirection.values.firstWhere(
+      (e) => e.name == j['movementDirection'],
+      orElse: () => movementDirection,
+    );
+    movementSensitivity =
+        (j['movementSensitivity'] as num?)?.toDouble() ?? movementSensitivity;
+    movementDistance =
+        (j['movementDistance'] as num?)?.toDouble() ?? movementDistance;
+    cooldownSeconds =
+        (j['cooldownSeconds'] as num?)?.toDouble() ?? cooldownSeconds;
+    detectionConfidence =
+        (j['detectionConfidence'] as num?)?.toDouble() ?? detectionConfidence;
+    smoothing = (j['smoothing'] as num?)?.toDouble() ?? smoothing;
+    lostTimeoutSeconds =
+        (j['lostTimeoutSeconds'] as num?)?.toDouble() ?? lostTimeoutSeconds;
+    autoReacquire = j['autoReacquire'] as bool? ?? autoReacquire;
+    processingFps = (j['processingFps'] as num?)?.toInt() ?? processingFps;
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_key);
+    if (raw != null) {
+      try {
+        applyJson(jsonDecode(raw) as Map<String, dynamic>);
+      } catch (_) {
+        // Corrupt settings fall back to defaults rather than crashing.
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Mutate + persist + notify in one call from the settings UI.
+  Future<void> update(void Function(AppSettings s) change) async {
+    change(this);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_key, jsonEncode(toJson()));
+  }
+}
