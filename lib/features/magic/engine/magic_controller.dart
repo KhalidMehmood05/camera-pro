@@ -29,9 +29,10 @@ class MagicController extends ChangeNotifier {
   /// false-positive frame can never paint a card over an empty scene.
   int _stableFrames = 0;
   Offset? _lastRawCentroid;
-  static const _stableFramesRequired = 3;
+  static const _stableFramesRequired = 2;
 
   bool get revealed => trigger.revealed;
+  int get stableFrames => _stableFrames;
   bool get isTracking => corners != null;
 
   /// Whether the selected card should be drawn over the physical card now.
@@ -77,6 +78,12 @@ class MagicController extends ChangeNotifier {
     detector.minConfidence = settings.detectionConfidence;
     final now = DateTime.now();
     final detection = detector.detect(luminance, width, height, bytesPerRow);
+    if (settings.showDiagnostics) {
+      debugPrint(
+        'CameraPro detect: ${detection == null ? 'null' : 'conf=${detection.confidence.toStringAsFixed(2)} area=${detection.areaFraction.toStringAsFixed(2)}'} '
+        'stable=$_stableFrames revealed=${trigger.revealed} overlay=$overlayVisible frame=${width}x$height',
+      );
+    }
 
     if (detection == null) {
       final lostFor = _lastDetectedAt == null
