@@ -125,3 +125,32 @@ Offset applyHomography(List<double> h, Offset p) {
     (h[3] * p.dx + h[4] * p.dy + h[5]) / w,
   );
 }
+
+/// Maps a normalised image-stream point to normalised preview space for a
+/// portrait-locked device.
+///
+/// The image buffer is in sensor orientation. Rotating it by the sensor
+/// orientation (clockwise) makes it upright for both lenses in portrait
+/// (the standard ML Kit rotation-compensation formula with device
+/// rotation 0). The front preview is additionally mirrored horizontally,
+/// while the image stream is not, so front points are mirrored after
+/// rotation. Mirroring reverses corner winding; callers must re-order
+/// mapped corners (see orderCorners) before rendering.
+Offset imageToPreviewPoint(
+  Offset p, {
+  required int sensorOrientation,
+  required bool isFront,
+  required bool mirrorFront,
+}) {
+  final rotation = sensorOrientation % 360;
+  var q = switch (rotation) {
+    90 => Offset(1 - p.dy, p.dx),
+    180 => Offset(1 - p.dx, 1 - p.dy),
+    270 => Offset(p.dy, 1 - p.dx),
+    _ => p,
+  };
+  if (isFront && mirrorFront) {
+    q = Offset(1 - q.dx, q.dy);
+  }
+  return q;
+}
