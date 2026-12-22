@@ -4,6 +4,7 @@ import 'package:camera_pro/features/magic/engine/homography.dart';
 import 'package:camera_pro/features/magic/engine/trigger_engine.dart';
 import 'package:camera_pro/features/magic/models/playing_card.dart';
 import 'package:camera_pro/features/magic/tracking/card_detector.dart';
+import 'package:camera_pro/features/magic/engine/magic_controller.dart';
 import 'package:camera_pro/features/settings/services/app_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -97,7 +98,14 @@ void main() {
       final bytes = Uint8List(width * height);
       for (var y = 0; y < height; y++) {
         for (var x = 0; x < width; x++) {
-          bytes[y * width + x] = isCard(x, y) ? card : background;
+          if (!isCard(x, y)) {
+            bytes[y * width + x] = background;
+          } else if (x % 44 < 14 && y % 44 < 14) {
+            // Pip/pattern texture, like a real printed card.
+            bytes[y * width + x] = card > background ? 40 : 230;
+          } else {
+            bytes[y * width + x] = card;
+          }
         }
       }
       return bytes;
@@ -156,6 +164,74 @@ void main() {
         isCard: (x, y) => x >= 100 && x < 540 && y >= 200 && y < 280,
       );
       expect(CardDetector().detect(frame, w, h, w), isNull);
+    });
+
+    test('detects a dark card back on a light background', () {
+      const w = 640, h = 480;
+      final frame = syntheticFrame(
+        width: w,
+        height: h,
+        background: 210,
+        card: 70,
+        isCard: (x, y) => x >= 220 && x < 420 && y >= 90 && y < 370,
+      );
+      final result = CardDetector().detect(frame, w, h, w);
+      expect(result, isNotNull);
+      expect(result!.centroid.dx, closeTo(0.5, 0.04));
+    });
+
+    test('rejects a uniform card-shaped bright region (wall/window)', () {
+      const w = 640, h = 480;
+      final bytes = Uint8List(w * h)..fillRange(0, w * h, 60);
+      for (var y = 90; y < 370; y++) {
+        for (var x = 220; x < 420; x++) {
+          bytes[y * w + x] = 235; // no pips/pattern: not a card
+        }
+      }
+      expect(CardDetector().detect(bytes, w, h, w), isNull);
+    });
+  });
+
+  group('magic flow', () {
+    Uint8List frameWithCard() {
+      const w = 640, h = 480;
+      final bytes = Uint8List(w * h)..fillRange(0, w * h, 60);
+      for (var y = 90; y < 370; y++) {
+        for (var x = 220; x < 420; x++) {
+          bytes[y * w + x] =
+              (x % 44 < 14 && y % 44 < 14) ? 40 : 235;
+        }
+      }
+      return bytes;
+    }
+
+    test('no card in view -> no overlay; stable card -> overlay; '
+        'trigger -> real card (overlay off)', () async {
+      final settings = AppSettings()
+        ..magicEnabled = true
+        ..countdownSeconds = 0.05;
+      final controller = MagicController(settings);
+      const w = 640, h = 480;
+      final empty = Uint8List(w * h)..fillRange(0, w * h, 60);
+      for (var i = 0; i < 5; i++) {
+        controller.processFrame(empty, w, h, w, (p) => p);
+      }
+      expect(controller.overlayVisible, isFalse);
+
+      final card = frameWithCard();
+      controller.processFrame(card, w, h, w, (p) => p);
+      expect(controller.overlayVisible, isFalse,
+          reason: 'one frame is not a stable presentation');
+      controller.processFrame(card, w, h, w, (p) => p);
+      controller.processFrame(card, w, h, w, (p) => p);
+      expect(controller.overlayVisible, isTrue,
+          reason: 'selected card shown once presented stably');
+
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      controller.processFrame(card, w, h, w, (p) => p);
+      expect(controller.revealed, isTrue);
+      expect(controller.overlayVisible, isFalse,
+          reason: 'after trigger the real card shows');
     });
   });
 
