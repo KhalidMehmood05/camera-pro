@@ -23,20 +23,42 @@ class MagicController extends ChangeNotifier {
   double confidence = 0;
   DateTime? _lastDetectedAt;
 
+  /// Consecutive consistent detections. The overlay (and the trigger
+  /// clock) only start once a card has been seen stably, so a single
+  /// false-positive frame can never paint a card over an empty scene.
+  int _stableFrames = 0;
+  Offset? _lastRawCentroid;
+  static const _stableFramesRequired = 3;
+
   bool get revealed => trigger.revealed;
   bool get isTracking => corners != null;
 
-  /// Whether the replacement (or masking original) should be drawn now.
-  bool get overlayVisible =>
-      settings.magicEnabled &&
-      settings.overlayEnabled &&
-      corners != null &&
-      (trigger.revealed || settings.maskOriginal);
+  /// Whether the selected card should be drawn over the physical card now.
+  ///
+  /// Flow (as performed): plain camera with no card in view -> card enters
+  /// and is tracked stably -> the selected card is shown in its place ->
+  /// trigger fires -> overlay is removed and the real card shows (or the
+  /// replacement card is drawn, if configured that way).
+  bool get overlayVisible {
+    if (!settings.magicEnabled || !settings.overlayEnabled) return false;
+    if (corners == null || _stableFrames < _stableFramesRequired) {
+      return false;
+    }
+    final last = _lastDetectedAt;
+    if (last == null ||
+        DateTime.now().difference(last).inMilliseconds > 300) {
+      return false; // stale track: never paint over an empty frame
+    }
+    if (trigger.revealed && settings.revealShowsOriginal) return false;
+    return true;
+  }
 
   void reset() {
     corners = null;
     confidence = 0;
     _lastDetectedAt = null;
+    _stableFrames = 0;
+    _lastRawCentroid = null;
     trigger.reset();
     notifyListeners();
   }
@@ -59,11 +81,11 @@ class MagicController extends ChangeNotifier {
       final lostFor = _lastDetectedAt == null
           ? Duration.zero
           : now.difference(_lastDetectedAt!);
-      // Hold the last quad briefly through a dropped frame or two - this
-      // is what stops visible flicker - then release it.
-      if (lostFor.inMilliseconds > 350) {
+      if (lostFor.inMilliseconds > 300) {
         corners = null;
         confidence = 0;
+        _stableFrames = 0;
+        _lastRawCentroid = null;
       }
       trigger.update(centroid: null, now: now);
       notifyListeners();
@@ -73,6 +95,15 @@ class MagicController extends ChangeNotifier {
     _lastDetectedAt = now;
     confidence = detection.confidence;
     final mapped = [for (final c in detection.corners) mapPoint(c)];
+    final rawCentroid =
+        mapped.fold<Offset>(Offset.zero, (a, p) => a + p) / 4;
+    if (_lastRawCentroid != null &&
+        (rawCentroid - _lastRawCentroid!).distance < 0.12) {
+      _stableFrames++;
+    } else {
+      _stableFrames = 1;
+    }
+    _lastRawCentroid = rawCentroid;
 
     final previous = corners;
     if (previous == null) {
@@ -96,7 +127,11 @@ class MagicController extends ChangeNotifier {
           (a, p) => a + p,
         ) /
         4;
-    trigger.update(centroid: centroid, now: now);
+    // The trigger clock/gesture only runs on a stably presented card.
+    trigger.update(
+      centroid: _stableFrames >= _stableFramesRequired ? centroid : null,
+      now: now,
+    );
     notifyListeners();
   }
 }
