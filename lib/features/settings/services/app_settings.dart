@@ -65,14 +65,14 @@ class AppSettings extends ChangeNotifier {
   double detectionConfidence = 0.6;
 
   /// 0..1 corner smoothing; higher is steadier but laggier.
-  double smoothing = 0.55;
+  double smoothing = 0.35;
 
   /// Seconds of lost tracking before the effect resets.
   double lostTimeoutSeconds = 2.5;
   bool autoReacquire = true;
 
   /// Frames per second fed to the detector (throttled for battery/heat).
-  int processingFps = 12;
+  int processingFps = 15;
 
   PlayingCard get originalCard => PlayingCard.fromId(originalCardId);
   PlayingCard get replacementCard => PlayingCard.fromId(replacementCardId);
