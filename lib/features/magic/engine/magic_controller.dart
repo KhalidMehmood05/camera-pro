@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../settings/services/app_settings.dart';
 import '../tracking/card_detector.dart';
+import 'homography.dart';
 import 'trigger_engine.dart';
 
 /// Ties detector + trigger together and owns the smoothed tracked quad the
@@ -46,7 +47,7 @@ class MagicController extends ChangeNotifier {
     }
     final last = _lastDetectedAt;
     if (last == null ||
-        DateTime.now().difference(last).inMilliseconds > 300) {
+        DateTime.now().difference(last).inMilliseconds > 450) {
       return false; // stale track: never paint over an empty frame
     }
     if (trigger.revealed && settings.revealShowsOriginal) return false;
@@ -81,7 +82,7 @@ class MagicController extends ChangeNotifier {
       final lostFor = _lastDetectedAt == null
           ? Duration.zero
           : now.difference(_lastDetectedAt!);
-      if (lostFor.inMilliseconds > 300) {
+      if (lostFor.inMilliseconds > 450) {
         corners = null;
         confidence = 0;
         _stableFrames = 0;
@@ -94,7 +95,11 @@ class MagicController extends ChangeNotifier {
 
     _lastDetectedAt = now;
     confidence = detection.confidence;
-    final mapped = [for (final c in detection.corners) mapPoint(c)];
+    // Re-order after mapping: front-camera mirroring reverses the
+    // winding, which would twist the homography if left as-is.
+    final mapped = orderCorners(
+      [for (final c in detection.corners) mapPoint(c)],
+    );
     final rawCentroid =
         mapped.fold<Offset>(Offset.zero, (a, p) => a + p) / 4;
     if (_lastRawCentroid != null &&
