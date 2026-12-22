@@ -418,6 +418,13 @@ class _CameraScreenState extends State<CameraScreen>
             previewRect: rect,
           ),
         ),
+        if (settings.showDiagnostics)
+          Positioned.fill(
+            child: DiagnosticsOverlay(
+              controller: _magic,
+              previewRect: rect,
+            ),
+          ),
         if (settings.showGrid) const Positioned.fill(child: _GridLines()),
         // Gestures: tap to focus, pinch to zoom.
         Positioned.fill(
