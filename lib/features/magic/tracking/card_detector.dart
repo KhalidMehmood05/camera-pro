@@ -103,6 +103,7 @@ class CardDetector {
     // has almost no brightness contrast, so polarity thresholding merges
     // card and background - but the card's outline is still a strong
     // closed contour. Find contours, fit quads, validate geometry.
+    best ??= _detectHough(grid, gw, gh, width / height);
     best ??= _detectEdges(grid, gw, gh, width / height);
     return best;
   }
@@ -127,10 +128,12 @@ class CardDetector {
     // Gradient magnitude + adaptive threshold.
     final grad = Float64List(gw * gh);
     var gSum = 0.0;
-    for (var y = 1; y < gh - 1; y++) {
-      for (var x = 1; x < gw - 1; x++) {
-        final gx = blur[y * gw + x + 1] - blur[y * gw + x - 1];
-        final gy = blur[(y + 1) * gw + x] - blur[(y - 1) * gw + x];
+    // Wide (±2) differences: a white-on-cream card edge is a gradual
+    // ramp, and a narrow difference under-reads it below threshold.
+    for (var y = 2; y < gh - 2; y++) {
+      for (var x = 2; x < gw - 2; x++) {
+        final gx = blur[y * gw + x + 2] - blur[y * gw + x - 2];
+        final gy = blur[(y + 2) * gw + x] - blur[(y - 2) * gw + x];
         final m = (gx.abs() + gy.abs()).toDouble();
         grad[y * gw + x] = m;
         gSum += m;
@@ -143,29 +146,12 @@ class CardDetector {
       gVar += d * d;
     }
     final gStd = math.sqrt(gVar / grad.length);
-    final threshold = (gMean + 1.2 * gStd).clamp(14.0, 55.0);
+    final threshold = (gMean + 0.5 * gStd).clamp(18.0, 42.0);
 
-    var edges = Uint8List(gw * gh);
+    final edges = Uint8List(gw * gh);
     for (var i = 0; i < grad.length; i++) {
       if (grad[i] > threshold) edges[i] = 1;
     }
-    // Dilate once to close small gaps in the card outline.
-    final dilated = Uint8List.fromList(edges);
-    for (var y = 0; y < gh; y++) {
-      for (var x = 0; x < gw; x++) {
-        if (edges[y * gw + x] == 0) continue;
-        for (var dy = -1; dy <= 1; dy++) {
-          for (var dx = -1; dx <= 1; dx++) {
-            final xx = x + dx, yy = y + dy;
-            if (xx >= 0 && yy >= 0 && xx < gw && yy < gh) {
-              dilated[yy * gw + xx] = 1;
-            }
-          }
-        }
-      }
-    }
-    edges = dilated;
-
     // Connected components of edge pixels (8-connected: outlines are
     // diagonal). Evaluate the largest few as candidate card outlines.
     final label = Int32List(gw * gh);
@@ -277,7 +263,7 @@ class CardDetector {
       }
     }
     final support = supported / sampled;
-    if (support < 0.55) return null;
+    if (support < 0.45) return null;
 
     // Interior print + texture, sampled on a shrunken quad.
     final centroid = centroidOf(corners);
@@ -323,6 +309,355 @@ class CardDetector {
       areaFraction: quadArea,
     );
   }
+
+  /// Hough-transform line detection: a presented card is four long
+  /// straight edges. Unlike contour tracing, this still works when the
+  /// outline is fragmented, weak (white on cream), or touching fingers
+  /// and clothing, because each edge votes as a whole line.
+  DetectedCard? _detectHough(Uint8List grid, int gw, int gh, double aspect) {
+    // Blur + wide-difference gradients (see _detectEdges).
+    final blur = Uint8List(gw * gh);
+    for (var y = 0; y < gh; y++) {
+      for (var x = 0; x < gw; x++) {
+        var s = 0, n = 0;
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            final xx = x + dx, yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+            s += grid[yy * gw + xx];
+            n++;
+          }
+        }
+        blur[y * gw + x] = s ~/ n;
+      }
+    }
+    final gradX = Float64List(gw * gh);
+    final gradY = Float64List(gw * gh);
+    final gradM = Float64List(gw * gh);
+    var gSum = 0.0;
+    for (var y = 2; y < gh - 2; y++) {
+      for (var x = 2; x < gw - 2; x++) {
+        final gx = (blur[y * gw + x + 2] - blur[y * gw + x - 2]).toDouble();
+        final gy = (blur[(y + 2) * gw + x] - blur[(y - 2) * gw + x])
+            .toDouble();
+        gradX[y * gw + x] = gx;
+        gradY[y * gw + x] = gy;
+        final m = gx.abs() + gy.abs();
+        gradM[y * gw + x] = m;
+        gSum += m;
+      }
+    }
+    final gMean = gSum / gradM.length;
+    var gVar = 0.0;
+    for (final m in gradM) {
+      final d = m - gMean;
+      gVar += d * d;
+    }
+    final gStd = math.sqrt(gVar / gradM.length);
+    final threshold = (gMean + 0.3 * gStd).clamp(13.0, 24.0);
+
+    // Edge points in aspect-corrected coordinates, strongest first.
+    final edgeIdx = <int>[];
+    final edges = Uint8List(gw * gh);
+    for (var i = 0; i < gradM.length; i++) {
+      if (gradM[i] > threshold) {
+        edgeIdx.add(i);
+        edges[i] = 1;
+      }
+    }
+    if (edgeIdx.length < 80) return null;
+    edgeIdx.sort((a, b) => gradM[b].compareTo(gradM[a]));
+    final points = edgeIdx.take(14000).toList();
+
+    // Hough accumulator: theta 0..179 (line normal), rho bins of 0.008.
+    const thetaBins = 180;
+    const rhoMin = -1.6;
+    const rhoStep = 0.008;
+    const rhoBins = 450;
+    final acc = Int32List(thetaBins * rhoBins);
+    final cosT = [for (var i = 0; i < thetaBins; i++) math.cos(i * math.pi / 180)];
+    final sinT = [for (var i = 0; i < thetaBins; i++) math.sin(i * math.pi / 180)];
+    for (final i in points) {
+      final x = i % gw, y = i ~/ gw;
+      final px = (x + 0.5) / gw * aspect;
+      final py = (y + 0.5) / gh;
+      // Gradient normal in corrected space.
+      final nx = gradX[i] / aspect;
+      final ny = gradY[i];
+      var theta = math.atan2(ny, nx) * 180 / math.pi;
+      if (theta < 0) theta += 180;
+      final centre = theta.round() % thetaBins;
+      for (var dt = -2; dt <= 2; dt++) {
+        final tb = (centre + dt) % thetaBins;
+        final rho = px * cosT[tb] + py * sinT[tb];
+        final rb = ((rho - rhoMin) / rhoStep).round();
+        if (rb >= 0 && rb < rhoBins) acc[tb * rhoBins + rb]++;
+      }
+    }
+
+    // Peak lines with non-maximum suppression.
+    final cells = <int>[];
+    for (var i = 0; i < acc.length; i++) {
+      if (acc[i] >= 12) cells.add(i);
+    }
+    cells.sort((a, b) => acc[b].compareTo(acc[a]));
+    final lines = <({double theta, double rho, int votes})>[];
+    for (final cell in cells) {
+      if (lines.length >= 30) break;
+      final tb = cell ~/ rhoBins;
+      final rb = cell % rhoBins;
+      final theta = tb.toDouble();
+      final rho = rhoMin + rb * rhoStep;
+      var suppressed = false;
+      for (final l in lines) {
+        var dTheta = (l.theta - theta).abs();
+        if (dTheta > 90) dTheta = 180 - dTheta;
+        // Parallel lines on opposite sides have rho of opposite sign
+        // when theta wraps; compare in a canonical frame.
+        final sameSide = (l.theta - theta).abs() <= 90;
+        final dRho = sameSide ? (l.rho - rho).abs() : (l.rho + rho).abs();
+        if (dTheta < 5 && dRho < 0.035) {
+          suppressed = true;
+          break;
+        }
+      }
+      if (!suppressed) {
+        lines.add((theta: theta, rho: rho, votes: acc[cell]));
+      }
+    }
+    if (lines.length < 4) return null;
+
+    // Candidate quads: two pairs of near-parallel lines, pairs roughly
+    // perpendicular, forming a card-ratio rectangle. Collect candidates
+    // first and validate only the strongest by total line votes, so a
+    // busy scene cannot make this combinatorially slow.
+    final pairs = <({int a, int b, double sep})>[];
+    for (var a = 0; a < lines.length; a++) {
+      for (var b = a + 1; b < lines.length; b++) {
+        if (!_nearParallel(lines[a].theta, lines[b].theta)) continue;
+        final sep = _lineSeparation(lines[a], lines[b]);
+        if (sep < 0.12 || sep > 0.85) continue;
+        pairs.add((a: a, b: b, sep: sep));
+      }
+    }
+    final candidates = <({List<Offset> quad, int votes})>[];
+    for (var i = 0; i < pairs.length; i++) {
+      for (var j = i + 1; j < pairs.length; j++) {
+        final p1 = pairs[i], p2 = pairs[j];
+        if ({p1.a, p1.b}.intersection({p2.a, p2.b}).isNotEmpty) continue;
+        if (!_nearPerpendicular(lines[p1.a].theta, lines[p2.a].theta)) {
+          continue;
+        }
+        final ratio = math.min(p1.sep, p2.sep) / math.max(p1.sep, p2.sep);
+        if (ratio < 0.55 || ratio > 0.85) continue;
+        final quad = _quadFromLines(
+          lines[p1.a], lines[p1.b], lines[p2.a], lines[p2.b], aspect,
+        );
+        if (quad == null) continue;
+        candidates.add((
+          quad: quad,
+          votes: lines[p1.a].votes +
+              lines[p1.b].votes +
+              lines[p2.a].votes +
+              lines[p2.b].votes,
+        ));
+      }
+    }
+    candidates.sort((a, b) => b.votes.compareTo(a.votes));
+    DetectedCard? best;
+    var bestScore = -1.0;
+    for (final cand in candidates.take(14)) {
+      final result = _validateHoughQuad(
+          cand.quad, grid, edges, gw, gh, aspect, cand.votes);
+      if (result != null && result.confidence > bestScore) {
+        bestScore = result.confidence;
+        best = result;
+      }
+    }
+    return best;
+  }
+
+  bool _nearParallel(double t1, double t2) {
+    var d = (t1 - t2).abs() % 180;
+    if (d > 90) d = 180 - d;
+    return d < 7;
+  }
+
+  bool _nearPerpendicular(double t1, double t2) {
+    var d = (t1 - t2).abs() % 180;
+    if (d > 90) d = 180 - d;
+    return d > 80;
+  }
+
+  double _lineSeparation(
+    ({double theta, double rho, int votes}) a,
+    ({double theta, double rho, int votes}) b,
+  ) {
+    // Canonicalise b into a's theta frame (flip rho if theta wrapped).
+    final sameSide = (a.theta - b.theta).abs() <= 90;
+    final rhoB = sameSide ? b.rho : -b.rho;
+    return (a.rho - rhoB).abs();
+  }
+
+  List<Offset>? _quadFromLines(
+    ({double theta, double rho, int votes}) a,
+    ({double theta, double rho, int votes}) b,
+    ({double theta, double rho, int votes}) c,
+    ({double theta, double rho, int votes}) d,
+    double aspect,
+  ) {
+    Offset? intersect(
+      ({double theta, double rho, int votes}) l1,
+      ({double theta, double rho, int votes}) l2,
+    ) {
+      final t1 = l1.theta * math.pi / 180;
+      final t2 = l2.theta * math.pi / 180;
+      final a1 = math.cos(t1), b1 = math.sin(t1);
+      final a2 = math.cos(t2), b2 = math.sin(t2);
+      final det = a1 * b2 - a2 * b1;
+      if (det.abs() < 0.2) return null;
+      final x = (l1.rho * b2 - l2.rho * b1) / det;
+      final y = (a1 * l2.rho - a2 * l1.rho) / det;
+      return Offset(x, y);
+    }
+
+    final pts = [
+      intersect(a, c),
+      intersect(a, d),
+      intersect(b, c),
+      intersect(b, d),
+    ];
+    if (pts.any((p) => p == null)) return null;
+    final corrected = orderCorners(pts.cast<Offset>());
+    return [
+      for (final p in corrected) Offset(p.dx / aspect, p.dy),
+    ];
+  }
+
+  DetectedCard? _validateHoughQuad(
+    List<Offset> corners,
+    Uint8List grid,
+    Uint8List edges,
+    int gw,
+    int gh,
+    double aspect,
+    int votes,
+  ) {
+    for (final c in corners) {
+      if (c.dx < 0.03 || c.dx > 0.97 || c.dy < 0.03 || c.dy > 0.97) {
+        return null;
+      }
+    }
+    final corrected = [
+      for (final c in corners) Offset(c.dx * aspect, c.dy),
+    ];
+    final quadArea = polygonArea(corrected) / aspect;
+    if (quadArea < 0.055 || quadArea > 0.45) return null;
+
+    // Perimeter edge support.
+    var supported = 0, sampled = 0;
+    for (var i = 0; i < 4; i++) {
+      final a = corners[i], b = corners[(i + 1) % 4];
+      const steps = 40;
+      for (var s = 0; s <= steps; s++) {
+        final px = a.dx + (b.dx - a.dx) * s / steps;
+        final py = a.dy + (b.dy - a.dy) * s / steps;
+        final cx = (px * gw).round(), cy = (py * gh).round();
+        sampled++;
+        var found = false;
+        for (var dy = -2; dy <= 2 && !found; dy++) {
+          for (var dx = -2; dx <= 2; dx++) {
+            final xx = cx + dx, yy = cy + dy;
+            if (xx >= 0 && yy >= 0 && xx < gw && yy < gh &&
+                edges[yy * gw + xx] == 1) {
+              found = true;
+              break;
+            }
+          }
+        }
+        if (found) supported++;
+      }
+    }
+    final support = supported / sampled;
+    if (support < 0.38) return null;
+
+    // Interior print/texture on a shrunken quad.
+    final centroid = centroidOf(corners);
+    final inner = [
+      for (final c in corners) centroid + (c - centroid) * 0.9,
+    ];
+    var inside = 0;
+    var sum = 0.0, sqSum = 0.0;
+    final values = <int>[];
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        if (!_insideQuad((gx + 0.5) / gw, (gy + 0.5) / gh, inner)) {
+          continue;
+        }
+        final v = grid[gy * gw + gx];
+        inside++;
+        sum += v;
+        sqSum += v * v;
+        values.add(v);
+      }
+    }
+    if (inside < 40) return null;
+    final mean = sum / inside;
+    final std = math.sqrt(
+        (sqSum / inside - mean * mean).clamp(0.0, double.infinity));
+    if (std < 11) return null;
+    var contrast = 0;
+    for (final v in values) {
+      if ((v - mean).abs() > 42) contrast++;
+    }
+    final contrastFraction = contrast / inside;
+    if (contrastFraction < 0.012 || contrastFraction > 0.55) return null;
+
+    // The card must differ from its immediate surroundings. A sub-rectangle
+    // invented inside a patterned board/wall has the same mean inside and
+    // out; a real card (even white-on-cream) does not.
+    final outer = [
+      for (final c in corners) centroid + (c - centroid) * 1.18,
+    ];
+    var ringCount = 0;
+    var ringSum = 0.0;
+    for (var gy = 0; gy < gh; gy++) {
+      for (var gx = 0; gx < gw; gx++) {
+        final px = (gx + 0.5) / gw, py = (gy + 0.5) / gh;
+        if (!_insideQuad(px, py, outer) || _insideQuad(px, py, corners)) {
+          continue;
+        }
+        ringCount++;
+        ringSum += grid[gy * gw + gx];
+      }
+    }
+    if (ringCount > 20 && (mean - ringSum / ringCount).abs() < 10) {
+      return null;
+    }
+
+    final edgeLens = [
+      for (var i = 0; i < 4; i++)
+        (corrected[(i + 1) % 4] - corrected[i]).distance,
+    ];
+    final shortEdge = (edgeLens[0] + edgeLens[2]) / 2;
+    final longEdge = (edgeLens[1] + edgeLens[3]) / 2;
+    final ratio =
+        math.min(shortEdge, longEdge) / math.max(shortEdge, longEdge);
+    final ratioScore = 1 - ((ratio - 0.714).abs() / 0.714).clamp(0.0, 1.0);
+    final textureScore = (std / 40).clamp(0.0, 1.0);
+    final voteScore = (votes / 220).clamp(0.0, 1.0);
+    final confidence =
+        (0.3 * ratioScore + 0.35 * support + 0.2 * textureScore +
+                0.15 * voteScore)
+            .clamp(0.0, 1.0);
+    if (confidence < minConfidence - 0.12) return null;
+    return DetectedCard(
+      corners: corners,
+      confidence: confidence,
+      areaFraction: quadArea,
+    );
+  }
+
 
   DetectedCard? _detectPolarity(
     Uint8List grid,
