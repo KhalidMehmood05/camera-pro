@@ -56,6 +56,20 @@ prefer an IDE; run/debug from there works the same.
 
 ## Troubleshooting
 
+- **`'C:\Users\<name>' is not recognized...` / native-assets hook
+  failures on Windows** — your Windows user folder contains an apostrophe
+  or space (e.g. `C:\Users\Khalid's Laptop\...`), which breaks command
+  lines in some build tools. This project no longer depends on any
+  native-assets hooks, but other tools (NDK, CMake) can still trip on it.
+  The robust fix is simple paths with no spaces or apostrophes:
+  move the Flutter SDK to `C:\flutter` (update PATH and VS Code's
+  `dart.flutterSdkPath`), set the `PUB_CACHE` environment variable to
+  `D:\PubCache`, and keep the project at e.g. `D:\CameraPro`.
+- **"Flutter support for your project's Gradle/AGP version will soon be
+  dropped" warnings** — expected on Flutter 3.47 with the pinned
+  Gradle 8.14.3 / AGP 8.13.2 (stable AGP 8.x). They are warnings, not
+  errors; do not use `--android-skip-build-dependency-validation`.
+
 - **Gradle/AGP/Kotlin version errors** — the project pins Gradle 8.14.3,
   AGP 8.13.2 and Kotlin 2.3.20 for Flutter 3.47. If you upgrade Flutter
   to 3.50+, AGP 9 becomes mandatory and this configuration must be
