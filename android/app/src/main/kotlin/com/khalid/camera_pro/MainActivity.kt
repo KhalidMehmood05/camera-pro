@@ -1,5 +1,6 @@
 package com.khalid.camera_pro
 
+import android.content.Context
 import android.content.Intent
 import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
@@ -9,11 +10,39 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GALLERY_CHANNEL)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        MethodChannel(messenger, GALLERY_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "openGallery" -> {
                         openGallery()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // Settings persistence in Android SharedPreferences. Uses the same
+        // file name and "flutter." key prefix as the shared_preferences
+        // plugin did, so settings saved by earlier builds carry over.
+        MethodChannel(messenger, SETTINGS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                when (call.method) {
+                    "getString" -> {
+                        val key = call.argument<String>("key")
+                        result.success(
+                            if (key == null) null
+                            else prefs.getString("flutter.$key", null)
+                        )
+                    }
+                    "setString" -> {
+                        val key = call.argument<String>("key")
+                        val value = call.argument<String>("value")
+                        if (key != null) {
+                            prefs.edit().putString("flutter.$key", value).apply()
+                        }
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -44,5 +73,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val GALLERY_CHANNEL = "com.khalid.camerapro/gallery"
+        private const val SETTINGS_CHANNEL = "com.khalid.camerapro/settings"
+        private const val PREFS_NAME = "FlutterSharedPreferences"
     }
 }
