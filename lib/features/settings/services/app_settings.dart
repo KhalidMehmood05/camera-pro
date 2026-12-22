@@ -30,9 +30,14 @@ class AppSettings extends ChangeNotifier {
   bool trackingEnabled = true;
   bool overlayEnabled = true;
 
-  /// Draw the configured original card over the physical card before the
-  /// reveal. Off by default: the real card shows until the transformation.
-  bool maskOriginal = false;
+  /// Legacy flag, kept for stored-settings compatibility. The selected
+  /// card is now always drawn over the physical card while it is presented.
+  bool maskOriginal = true;
+
+  /// After the trigger fires, remove the overlay so the real physical card
+  /// is what the camera shows (the performed effect). Off instead draws
+  /// [replacementCardId] after the trigger.
+  bool revealShowsOriginal = true;
 
   /// Reveal the card back instead of the replacement face.
   bool revealAsBack = false;
@@ -57,7 +62,7 @@ class AppSettings extends ChangeNotifier {
   double cooldownSeconds = 1.5;
 
   /// Minimum detector confidence (0..1) before a card is trusted.
-  double detectionConfidence = 0.45;
+  double detectionConfidence = 0.6;
 
   /// 0..1 corner smoothing; higher is steadier but laggier.
   double smoothing = 0.55;
@@ -81,6 +86,7 @@ class AppSettings extends ChangeNotifier {
         'trackingEnabled': trackingEnabled,
         'overlayEnabled': overlayEnabled,
         'maskOriginal': maskOriginal,
+        'revealShowsOriginal': revealShowsOriginal,
         'revealAsBack': revealAsBack,
         'backIsRed': backIsRed,
         'overlayFlip180': overlayFlip180,
@@ -108,6 +114,8 @@ class AppSettings extends ChangeNotifier {
     trackingEnabled = j['trackingEnabled'] as bool? ?? trackingEnabled;
     overlayEnabled = j['overlayEnabled'] as bool? ?? overlayEnabled;
     maskOriginal = j['maskOriginal'] as bool? ?? maskOriginal;
+    revealShowsOriginal =
+        j['revealShowsOriginal'] as bool? ?? revealShowsOriginal;
     revealAsBack = j['revealAsBack'] as bool? ?? revealAsBack;
     backIsRed = j['backIsRed'] as bool? ?? backIsRed;
     overlayFlip180 = j['overlayFlip180'] as bool? ?? overlayFlip180;
@@ -129,8 +137,9 @@ class AppSettings extends ChangeNotifier {
         (j['movementDistance'] as num?)?.toDouble() ?? movementDistance;
     cooldownSeconds =
         (j['cooldownSeconds'] as num?)?.toDouble() ?? cooldownSeconds;
-    detectionConfidence =
-        (j['detectionConfidence'] as num?)?.toDouble() ?? detectionConfidence;
+    detectionConfidence = ((j['detectionConfidence'] as num?)?.toDouble() ??
+            detectionConfidence)
+        .clamp(0.5, 0.95);
     smoothing = (j['smoothing'] as num?)?.toDouble() ?? smoothing;
     lostTimeoutSeconds =
         (j['lostTimeoutSeconds'] as num?)?.toDouble() ?? lostTimeoutSeconds;
