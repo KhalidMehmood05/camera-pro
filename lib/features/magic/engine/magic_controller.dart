@@ -1,150 +1,252 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 
 import '../../settings/services/app_settings.dart';
-import '../tracking/card_detector.dart';
-import 'homography.dart';
-import 'trigger_engine.dart';
+import '../models/playing_card.dart';
 
-/// Ties detector + trigger together and owns the smoothed tracked quad the
-/// renderer draws. Corners are kept in normalised *preview* coordinates
-/// (after the camera screen maps image coordinates to preview space).
+/// Performance state machine (Below-style fixed alignment).
+///
+/// idle      -> plain camera, nothing painted. The performer brings the
+///              physical card over the fixed frame.
+/// presented -> the selected card is shown on screen in place of the
+///              physical card, instantly, at the fixed frame.
+/// revealed  -> trigger fired: overlay vanishes and the real card shows
+///              (or the after-trigger card is drawn, if configured).
+/// Card removed -> back to idle, ready for the next performance.
+///
+/// There is deliberately NO card detection/tracking: the overlay lives at
+/// a fixed frame and the performer's hand does the aligning, exactly how
+/// the reference app works. The only sensing is *presence*: whether the
+/// fixed frame region is covered, judged against an empty-scene baseline.
+/// That is a one-region brightness comparison, so it cannot lock onto a
+/// board, flicker between objects, or paint a card over an empty scene.
+enum PerformanceState { idle, presented, revealed }
+
 class MagicController extends ChangeNotifier {
-  MagicController(this.settings)
-      : detector = CardDetector(minConfidence: settings.detectionConfidence),
-        trigger = TriggerEngine(settings);
+  MagicController(this.settings);
 
   final AppSettings settings;
-  final CardDetector detector;
-  final TriggerEngine trigger;
 
-  /// Smoothed corners in normalised preview space, or null when untracked.
-  List<Offset>? corners;
-  double confidence = 0;
-  DateTime? _lastDetectedAt;
+  PerformanceState state = PerformanceState.idle;
 
-  /// Consecutive consistent detections. The overlay (and the trigger
-  /// clock) only start once a card has been seen stably, so a single
-  /// false-positive frame can never paint a card over an empty scene.
-  int _stableFrames = 0;
-  Offset? _lastRawCentroid;
-  static const _stableFramesRequired = 2;
+  /// Empty-scene baseline of the frame region (mean/std luminance).
+  double? _baselineMean;
+  double _baselineStd = 0;
 
-  bool get revealed => trigger.revealed;
-  int get stableFrames => _stableFrames;
-  bool get isTracking => corners != null;
+  /// Latest frame-region statistics (for diagnostics).
+  double lastMean = 0;
+  double lastStd = 0;
+  double get baselineMean => _baselineMean ?? 0;
+  double get presenceDiff => (lastMean - baselineMean).abs();
 
-  /// Whether the selected card should be drawn over the physical card now.
-  ///
-  /// Flow (as performed): plain camera with no card in view -> card enters
-  /// and is tracked stably -> the selected card is shown in its place ->
-  /// trigger fires -> overlay is removed and the real card shows (or the
-  /// replacement card is drawn, if configured that way).
+  int _presentFrames = 0;
+  int _absentFrames = 0;
+  bool _manualLatch = false;
+  DateTime? _presentedAt;
+
+  bool get revealed => state == PerformanceState.revealed;
+  bool get isPresented => state != PerformanceState.idle;
+
+  /// Whether the card overlay should be drawn right now. Never in idle:
+  /// nothing is painted when no card is presented.
   bool get overlayVisible {
     if (!settings.magicEnabled || !settings.overlayEnabled) return false;
-    if (corners == null || _stableFrames < _stableFramesRequired) {
-      return false;
-    }
-    final last = _lastDetectedAt;
-    if (last == null ||
-        DateTime.now().difference(last).inMilliseconds > 450) {
-      return false; // stale track: never paint over an empty frame
-    }
-    if (trigger.revealed && settings.revealShowsOriginal) return false;
+    if (state == PerformanceState.idle) return false;
+    if (revealed && settings.revealShowsOriginal) return false;
     return true;
   }
 
+  /// Card drawn on screen: the selected card while presented, the
+  /// after-trigger card once revealed (when not showing the real card).
+  PlayingCard get displayCard =>
+      revealed ? settings.replacementCard : settings.originalCard;
+
+  /// Fixed frame rectangle in normalised preview coordinates.
+  /// [previewAspect] is preview width / height.
+  Rect frameRectNormalized(double previewAspect) {
+    final w = settings.frameWidthFraction.clamp(0.2, 0.95);
+    final h = (w * previewAspect * 88 / 63).clamp(0.1, 0.95);
+    return Rect.fromCenter(
+      center: Offset(settings.frameCenterX, settings.frameCenterY),
+      width: w,
+      height: h,
+    );
+  }
+
   void reset() {
-    corners = null;
-    confidence = 0;
-    _lastDetectedAt = null;
-    _stableFrames = 0;
-    _lastRawCentroid = null;
-    trigger.reset();
+    state = PerformanceState.idle;
+    _presentFrames = 0;
+    _absentFrames = 0;
+    _manualLatch = false;
+    _presentedAt = null;
     notifyListeners();
   }
 
-  /// Process one luminance plane. [mapPoint] converts a normalised image
-  /// point into normalised preview space (rotation / mirroring).
+  /// Forget the empty-scene baseline; the next frames re-learn it.
+  /// Use if the overlay ever appears with nothing presented (lighting
+  /// changed): remove the card, recalibrate, present again.
+  void recalibrate() {
+    _baselineMean = null;
+    reset();
+  }
+
+  /// Performer control (volume up / double-tap): idle -> show the
+  /// selected card now; presented -> fire the trigger.
+  void advance() {
+    if (!settings.magicEnabled) return;
+    switch (state) {
+      case PerformanceState.idle:
+        _manualLatch = true;
+        _enterPresented();
+      case PerformanceState.presented:
+        fireTrigger();
+      case PerformanceState.revealed:
+        reset();
+    }
+  }
+
+  /// Performer control (volume down): hide/reset immediately.
+  void hide() => reset();
+
+  /// Shake trigger: only meaningful once the card is presented, so
+  /// handling the phone beforehand can never fire the effect early.
+  void onShake() {
+    if (state == PerformanceState.presented) fireTrigger();
+  }
+
+  void fireTrigger() {
+    if (state != PerformanceState.presented) return;
+    state = PerformanceState.revealed;
+    _absentFrames = 0;
+    notifyListeners();
+  }
+
+  void _enterPresented() {
+    state = PerformanceState.presented;
+    _presentedAt = DateTime.now();
+    _absentFrames = 0;
+    notifyListeners();
+  }
+
+  /// Process one luminance plane: sample the fixed frame region and run
+  /// the presence state machine. [mapPreviewToImage] converts a
+  /// normalised preview point to normalised image coordinates.
   void processFrame(
     Uint8List luminance,
     int width,
     int height,
     int bytesPerRow,
-    Offset Function(Offset imagePoint) mapPoint,
-  ) {
-    if (!settings.magicEnabled || !settings.trackingEnabled) return;
-    detector.minConfidence = settings.detectionConfidence;
-    final now = DateTime.now();
-    final detection = detector.detect(luminance, width, height, bytesPerRow);
-    if (settings.showDiagnostics) {
-      debugPrint(
-        'CameraPro detect: ${detection == null ? 'null' : 'conf=${detection.confidence.toStringAsFixed(2)} area=${detection.areaFraction.toStringAsFixed(2)}'} '
-        'stable=$_stableFrames revealed=${trigger.revealed} overlay=$overlayVisible frame=${width}x$height',
-      );
-    }
+    Offset Function(Offset previewPoint) mapPreviewToImage, {
+    required double previewAspect,
+  }) {
+    if (!settings.magicEnabled) return;
+    final stats = _regionStats(
+      luminance, width, height, bytesPerRow, mapPreviewToImage,
+      previewAspect,
+    );
+    if (stats == null) return;
+    lastMean = stats.$1;
+    lastStd = stats.$2;
 
-    if (detection == null) {
-      final lostFor = _lastDetectedAt == null
-          ? Duration.zero
-          : now.difference(_lastDetectedAt!);
-      if (lostFor.inMilliseconds > 450) {
-        corners = null;
-        confidence = 0;
-        _stableFrames = 0;
-        _lastRawCentroid = null;
-      }
-      trigger.update(centroid: null, now: now);
+    final threshold = 26 - 16 * settings.presenceSensitivity.clamp(0.0, 1.0);
+    final baseline = _baselineMean;
+    if (baseline == null) {
+      _baselineMean = lastMean;
+      _baselineStd = lastStd;
       notifyListeners();
       return;
     }
+    final diff = (lastMean - baseline).abs();
+    final covered = diff > threshold || (lastStd - _baselineStd) > 20;
+    final clear = diff < threshold * 0.55 && (lastStd - _baselineStd) < 12;
 
-    _lastDetectedAt = now;
-    confidence = detection.confidence;
-    // Re-order after mapping: front-camera mirroring reverses the
-    // winding, which would twist the homography if left as-is.
-    final mapped = orderCorners(
-      [for (final c in detection.corners) mapPoint(c)],
-    );
-    final rawCentroid =
-        mapped.fold<Offset>(Offset.zero, (a, p) => a + p) / 4;
-    if (_lastRawCentroid != null &&
-        (rawCentroid - _lastRawCentroid!).distance < 0.12) {
-      _stableFrames++;
-    } else {
-      _stableFrames = 1;
+    switch (state) {
+      case PerformanceState.idle:
+        if (covered) {
+          _presentFrames++;
+          if (_presentFrames >= 2) {
+            _presentFrames = 0;
+            _enterPresented();
+          }
+        } else {
+          _presentFrames = 0;
+          // Slowly track lighting drift while the scene is empty.
+          _baselineMean = baseline + (lastMean - baseline) * 0.05;
+          _baselineStd += (lastStd - _baselineStd) * 0.05;
+        }
+      case PerformanceState.presented:
+        if (settings.countdownEnabled && _presentedAt != null) {
+          final elapsed = DateTime.now().difference(_presentedAt!);
+          if (elapsed.inMilliseconds >= settings.countdownSeconds * 1000) {
+            fireTrigger();
+            break;
+          }
+        }
+        if (clear && !_manualLatch) {
+          if (++_absentFrames >= 8) reset();
+        } else {
+          _absentFrames = 0;
+        }
+      case PerformanceState.revealed:
+        // Card taken away after the reveal: reset for the next time.
+        if (clear) {
+          if (++_absentFrames >= 8) reset();
+        } else {
+          _absentFrames = 0;
+        }
     }
-    _lastRawCentroid = rawCentroid;
-
-    final previous = corners;
-    if (previous == null) {
-      corners = mapped;
-    } else {
-      // Exponential smoothing; snap when the card genuinely jumps
-      // (reacquisition) instead of sliding across the screen.
-      final jump = (mapped[0] - previous[0]).distance;
-      final alpha = jump > 0.25 ? 1.0 : (1.0 - settings.smoothing * 0.85);
-      corners = [
-        for (var i = 0; i < 4; i++)
-          Offset(
-            previous[i].dx + (mapped[i].dx - previous[i].dx) * alpha,
-            previous[i].dy + (mapped[i].dy - previous[i].dy) * alpha,
-          ),
-      ];
+    if (settings.showDiagnostics) {
+      debugPrint(
+        'CameraPro below: state=${state.name} mean=${lastMean.toStringAsFixed(0)} '
+        'baseline=${baselineMean.toStringAsFixed(0)} diff=${diff.toStringAsFixed(0)} '
+        'thr=${threshold.toStringAsFixed(0)} overlay=$overlayVisible',
+      );
     }
-
-    final centroid = corners!.fold<Offset>(
-          Offset.zero,
-          (a, p) => a + p,
-        ) /
-        4;
-    // The trigger clock/gesture only runs on a stably presented card.
-    trigger.update(
-      centroid: _stableFrames >= _stableFramesRequired ? centroid : null,
-      now: now,
-    );
     notifyListeners();
   }
-}
 
+  /// Mean/std luminance inside the (inset) fixed frame region.
+  (double, double)? _regionStats(
+    Uint8List luminance,
+    int width,
+    int height,
+    int bytesPerRow,
+    Offset Function(Offset) mapPreviewToImage,
+    double previewAspect,
+  ) {
+    final frame = frameRectNormalized(previewAspect);
+    // Inset so fingers/background at the card edge do not dominate.
+    final region = Rect.fromCenter(
+      center: frame.center,
+      width: frame.width * 0.72,
+      height: frame.height * 0.72,
+    );
+    const grid = 20;
+    var sum = 0.0;
+    var sumSq = 0.0;
+    var count = 0;
+    for (var gy = 0; gy < grid; gy++) {
+      for (var gx = 0; gx < grid; gx++) {
+        final preview = Offset(
+          region.left + region.width * (gx + 0.5) / grid,
+          region.top + region.height * (gy + 0.5) / grid,
+        );
+        final image = mapPreviewToImage(preview);
+        final x = (image.dx * width).round().clamp(0, width - 1);
+        final y = (image.dy * height).round().clamp(0, height - 1);
+        final idx = y * bytesPerRow + x;
+        if (idx < 0 || idx >= luminance.length) continue;
+        final v = luminance[idx].toDouble();
+        sum += v;
+        sumSq += v * v;
+        count++;
+      }
+    }
+    if (count == 0) return null;
+    final mean = sum / count;
+    final variance = math.max(0.0, sumSq / count - mean * mean);
+    return (mean, math.sqrt(variance));
+  }
+}
