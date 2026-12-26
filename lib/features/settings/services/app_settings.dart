@@ -74,8 +74,29 @@ class AppSettings extends ChangeNotifier {
   double lostTimeoutSeconds = 2.5;
   bool autoReacquire = true;
 
-  /// Frames per second fed to the detector (throttled for battery/heat).
+  /// Frames per second fed to presence sensing (throttled for heat).
   int processingFps = 15;
+
+  // ---- Below-style fixed frame ----
+  /// Overlay card width as a fraction of preview width.
+  double frameWidthFraction = 0.62;
+
+  /// Overlay frame centre, normalised preview coordinates.
+  double frameCenterX = 0.5;
+  double frameCenterY = 0.45;
+
+  /// Subtle corner marks showing where to align the physical card.
+  bool showGuide = true;
+
+  /// 0..1; higher = a smaller brightness change counts as "card presented".
+  double presenceSensitivity = 0.5;
+
+  /// Auto-fire the trigger N seconds after presentation (off = manual
+  /// shake / volume / double-tap only, like the reference app).
+  bool countdownEnabled = false;
+  bool shakeTriggerEnabled = true;
+  bool volumeTriggerEnabled = true;
+  bool tapTriggerEnabled = true;
 
   PlayingCard get originalCard => PlayingCard.fromId(originalCardId);
   PlayingCard get replacementCard => PlayingCard.fromId(replacementCardId);
@@ -107,6 +128,15 @@ class AppSettings extends ChangeNotifier {
         'lostTimeoutSeconds': lostTimeoutSeconds,
         'autoReacquire': autoReacquire,
         'processingFps': processingFps,
+        'frameWidthFraction': frameWidthFraction,
+        'frameCenterX': frameCenterX,
+        'frameCenterY': frameCenterY,
+        'showGuide': showGuide,
+        'presenceSensitivity': presenceSensitivity,
+        'countdownEnabled': countdownEnabled,
+        'shakeTriggerEnabled': shakeTriggerEnabled,
+        'volumeTriggerEnabled': volumeTriggerEnabled,
+        'tapTriggerEnabled': tapTriggerEnabled,
       };
 
   void applyJson(Map<String, dynamic> j) {
@@ -150,6 +180,19 @@ class AppSettings extends ChangeNotifier {
         (j['lostTimeoutSeconds'] as num?)?.toDouble() ?? lostTimeoutSeconds;
     autoReacquire = j['autoReacquire'] as bool? ?? autoReacquire;
     processingFps = (j['processingFps'] as num?)?.toInt() ?? processingFps;
+    frameWidthFraction =
+        (j['frameWidthFraction'] as num?)?.toDouble() ?? frameWidthFraction;
+    frameCenterX = (j['frameCenterX'] as num?)?.toDouble() ?? frameCenterX;
+    frameCenterY = (j['frameCenterY'] as num?)?.toDouble() ?? frameCenterY;
+    showGuide = j['showGuide'] as bool? ?? showGuide;
+    presenceSensitivity =
+        (j['presenceSensitivity'] as num?)?.toDouble() ?? presenceSensitivity;
+    countdownEnabled = j['countdownEnabled'] as bool? ?? countdownEnabled;
+    shakeTriggerEnabled =
+        j['shakeTriggerEnabled'] as bool? ?? shakeTriggerEnabled;
+    volumeTriggerEnabled =
+        j['volumeTriggerEnabled'] as bool? ?? volumeTriggerEnabled;
+    tapTriggerEnabled = j['tapTriggerEnabled'] as bool? ?? tapTriggerEnabled;
   }
 
   Future<void> load() async {
