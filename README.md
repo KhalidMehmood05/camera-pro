@@ -22,7 +22,7 @@ Works fully offline. No accounts, no backend, no analytics.
 
 ## The concealed system (performer only)
 
-Open **Settings** and tap the **Camera Pro / Version 1.0.0** row
+Open **Settings** and tap the **Camera Pro / Version 1.1.0** row
 **seven times** (the same pattern Android uses for developer options).
 This opens the hidden **Advanced** screen:
 
@@ -30,33 +30,18 @@ This opens the hidden **Advanced** screen:
 2. Choose the **card shown on screen** from the full 52-card library.
    Optionally choose a different card to draw after the trigger instead
    of revealing the real card, or reveal as a red/blue card back.
-3. Pick a trigger:
-   - **Countdown** – the transformation fires automatically after the
-     configured delay (1/2/3/5/10 s or custom) once the card is tracked
-     steadily. Losing the card resets the clock.
-   - **Movement** – move the card deliberately (direction, sensitivity and
-     minimum distance are configurable). A second movement after the
-     cooldown transforms it back, ready for the next performance.
-4. Return to the camera. With no card in view it is a plain camera.
-   Present a card (face against a darker background, or back against a
-   lighter one): once tracked stably, the selected card is warped onto it
-   with a perspective homography and follows it as it moves. When the
-   trigger fires, the overlay disappears and the **real card** is what
-   the camera shows (default), ready for you to turn it over. If tracking
-   is lost, the overlay disappears rather than rendering in the wrong
-   place, and after the lost-card timeout the effect resets.
+3. Return to the camera. It is a plain camera; subtle corner marks show
+   the fixed frame. Align the physical card over the frame — the
+   selected card appears in its place instantly.
+4. Fire the trigger: **shake**, **volume up**, or **double-tap** the
+   screen (or enable the automatic countdown). The overlay vanishes and
+   the real card shows. Volume down hides/resets at any time.
+5. Take the card away and the effect resets for the next performance.
 
-Settings persist across restarts (SharedPreferences).
-
-### Performance tips
-
-- Present the card face to the **rear camera**, roughly upright, filling
-  a good part of the frame, against a background darker than the white
-  card face (a dark table, clothing, or a plain wall in shade all work).
-- Even, bright light on the card improves detection confidence.
-- If tracking feels loose, raise *processing rate* and lower *smoothing*;
-  if it flickers, do the opposite. Raise *detection confidence* if the
-  overlay ever appears on something that is not the card.
+Frame size/position, presentation sensitivity, guide corners and a
+diagnostics view are adjustable in Advanced. There is no card detection
+or tracking: the overlay sits at a fixed frame and your hand aligns the
+card, so it works in any room and lighting. Works fully offline.
 
 ## How it works
 
@@ -70,46 +55,32 @@ lib/
     settings/                 ordinary settings + persisted AppSettings
     magic/
       models/                 52-card model
-      tracking/               luminance card detector
-      engine/                 homography, trigger state machine, controller
-      rendering/              vector card faces + perspective overlay
+      engine/                 fixed-frame presence + performance state machine
+      rendering/              vector card faces + fixed-frame overlay
       screens/, widgets/      concealed settings + card picker
 ```
 
 - **Camera**: the `camera` plugin (CameraX on Android), portrait-locked,
-  YUV420 image stream. The stream only runs while performance mode is on,
-  so normal camera use costs no extra battery.
-- **Detection**: a dependency-free detector on the luminance plane —
-  downsample, adaptive threshold, largest bright connected component,
-  convex hull simplified to a quadrilateral, then geometric validation
-  (area, card aspect ratio ≈ 0.71, fill ratio). Frames are throttled
-  (default 12 fps) and processed off the capture path.
-- **Replacement**: the replacement face is drawn vectorially (all 52
-  cards, no image assets) and mapped onto the detected corners with a
-  solved homography, so it inherits the card's perspective and rotation.
-  Corners are exponentially smoothed; a short crossfade covers the switch.
-- **Triggers**: a pure, unit-tested state machine (countdown with
-  lost-card reset; movement with baseline tracking, direction, sustained-
-  frame confirmation and cooldown).
+  YUV420 image stream. The stream only runs while performance mode is on.
+- **No detection/tracking** (v1.1.0): earlier versions tried live card
+  detection and failed in low-contrast rooms (white card, cream board).
+  Like the reference app, the overlay now sits at a fixed frame and the
+  performer aligns the physical card over it. The only sensing is
+  *presence*: the frame region's brightness versus an empty-scene
+  baseline, so the selected card appears the moment the frame is covered
+  and nothing is ever painted over an empty scene.
+- **Triggers**: shake (accelerometer), volume keys (consumed, no volume
+  UI), double-tap, or an optional automatic countdown — handled in
+  MainActivity + a unit-tested state machine.
 
 ## Honest limitations
 
-- The detector finds the card's **position and orientation**; it does not
-  recognise rank/suit. The original card is the one you configure — which
-  matches how the effect is performed (you know which card you present).
-- Detection needs contrast: a white card face against a darker, fairly
-  plain background. A white wall behind the card, heavy glare, or the card
-  mostly covered by fingers will (safely) produce no overlay.
-- Cards presented sideways can render the replacement rotated 180° in one
-  direction (a rectangle alone cannot disambiguate its top edge); the
-  *Rotate replacement 180°* setting covers upside-down presentation.
-- Front-camera overlay registration depends on the device's sensor
-  orientation reporting; the rear camera is the intended performance
-  camera.
-- This project was authored in an environment with no Android device
-  attached, so camera behaviour, flash, zoom and on-device tracking are
-  **not yet verified on physical hardware**. Run `flutter analyze` and
-  `flutter test` on your laptop (see SETUP.md) and test on your phone
+- Alignment is the performer's job: hold the card over the frame corners.
+  Frame size/position are adjustable to match your handling distance.
+- Presence sensing needs the frame region to change brightness when
+  covered; sensitivity is adjustable, volume-up shows the card manually,
+  and diagnostics show the live values.
+- Not yet verified on physical hardware for v1.1.0 — test on your phone
   before performing.
 
 ## Build
@@ -139,7 +110,7 @@ configure `signingConfigs.release` in `android/app/build.gradle.kts`.
 | Area | Status |
 | --- | --- |
 | `flutter analyze` | run on your laptop (see SETUP.md) |
-| Unit tests (deck, settings, homography, detector on synthetic frames, triggers) | `flutter test` |
+| Unit tests (deck, settings, mapping, performance flow incl. white-on-cream) | `flutter test` |
 | Debug + release APK build | build on your laptop (commands above) |
 | Emulator camera | not verified (no emulator in build environment) |
-| Physical device (camera, flash, zoom, gallery, live tracking) | **not yet verified — please test** |
+| Physical device (camera, flash, zoom, gallery, performance flow) | **not yet verified — please test** |
