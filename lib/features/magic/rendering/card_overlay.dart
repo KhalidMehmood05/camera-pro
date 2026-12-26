@@ -25,6 +25,19 @@ class CardOverlay extends StatelessWidget {
     final n = controller.frameRectNormalized(
       previewRect.width / previewRect.height,
     );
+    final o = controller.overlayOffset;
+    return Rect.fromLTWH(
+      previewRect.left + (n.left + o.dx) * previewRect.width,
+      previewRect.top + (n.top + o.dy) * previewRect.height,
+      n.width * previewRect.width,
+      n.height * previewRect.height,
+    );
+  }
+
+  Rect get _guideFrame {
+    final n = controller.frameRectNormalized(
+      previewRect.width / previewRect.height,
+    );
     return Rect.fromLTWH(
       previewRect.left + n.left * previewRect.width,
       previewRect.top + n.top * previewRect.height,
@@ -46,7 +59,7 @@ class CardOverlay extends StatelessWidget {
               if (settings.showGuide &&
                   controller.state == PerformanceState.idle)
                 Positioned.fromRect(
-                  rect: frame,
+                  rect: _guideFrame,
                   child: const CustomPaint(painter: _GuidePainter()),
                 ),
               if (controller.overlayVisible)
