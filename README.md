@@ -22,7 +22,7 @@ Works fully offline. No accounts, no backend, no analytics.
 
 ## The concealed system (performer only)
 
-Open **Settings** and tap the **Camera Pro / Version 1.1.0** row
+Open **Settings** and tap the **Camera Pro / Version 1.2.0** row
 **seven times** (the same pattern Android uses for developer options).
 This opens the hidden **Advanced** screen:
 
