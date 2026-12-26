@@ -1,5 +1,5 @@
 import 'dart:async';
-import '../../magic/engine/homography.dart';
+import '../../magic/engine/preview_mapping.dart';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -49,6 +49,10 @@ class _CameraScreenState extends State<CameraScreen>
   DateTime _lastFrameAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _appliedResolution = -1;
   bool _streamWanted = false;
+  double _previewAspect = 0.46;
+
+  static const _performanceChannel =
+      MethodChannel('com.khalid.camerapro/performance');
 
   AppSettings get settings => widget.settings;
 
@@ -65,6 +69,7 @@ class _CameraScreenState extends State<CameraScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _magic = MagicController(settings);
+    _performanceChannel.setMethodCallHandler(_onPerformanceTrigger);
     settings.addListener(_onSettingsChanged);
     _initCameras();
   }
@@ -73,6 +78,8 @@ class _CameraScreenState extends State<CameraScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     settings.removeListener(_onSettingsChanged);
+    _performanceChannel.setMethodCallHandler(null);
+    _syncPerformanceChannel(active: false);
     _focusTimer?.cancel();
     _controller?.dispose();
     _magic.dispose();
@@ -103,7 +110,34 @@ class _CameraScreenState extends State<CameraScreen>
       return;
     }
     _syncImageStream();
+    _syncPerformanceChannel();
     setState(() {});
+  }
+
+  Future<dynamic> _onPerformanceTrigger(MethodCall call) async {
+    if (!settings.magicEnabled) return null;
+    switch (call.method) {
+      case 'volumeUp':
+        if (settings.volumeTriggerEnabled) _magic.advance();
+      case 'volumeDown':
+        if (settings.volumeTriggerEnabled) _magic.hide();
+      case 'shake':
+        if (settings.shakeTriggerEnabled) _magic.onShake();
+    }
+    return null;
+  }
+
+  Future<void> _syncPerformanceChannel({bool? active}) async {
+    try {
+      await _performanceChannel.invokeMethod<void>('setActive', {
+        'active': active ?? settings.magicEnabled,
+        'shake': settings.shakeTriggerEnabled,
+      });
+    } on MissingPluginException {
+      // Non-Android host (tests): triggers simply unavailable.
+    } on PlatformException {
+      // Trigger channel failure must not break the camera.
+    }
   }
 
   Future<void> _initCameras() async {
@@ -183,7 +217,7 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void> _syncImageStream() async {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
-    final wanted = settings.magicEnabled && settings.trackingEnabled;
+    final wanted = settings.magicEnabled;
     if (wanted == _streamWanted &&
         wanted == controller.value.isStreamingImages) {
       return;
@@ -215,7 +249,8 @@ class _CameraScreenState extends State<CameraScreen>
         image.width,
         image.height,
         plane.bytesPerRow,
-        _imageToPreviewPoint,
+        _previewToImagePoint,
+        previewAspect: _previewAspect,
       );
     } catch (_) {
       // A malformed frame must never take the camera down.
@@ -224,11 +259,11 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
-  /// Maps a normalised image-stream point to normalised preview space
-  /// (portrait-locked; see imageToPreviewPoint for the derivation).
-  Offset _imageToPreviewPoint(Offset p) {
+  /// Maps a normalised preview point to normalised image-stream space
+  /// (portrait-locked; see preview_mapping.dart for the derivation).
+  Offset _previewToImagePoint(Offset p) {
     final description = _cameras[_cameraIndex];
-    return imageToPreviewPoint(
+    return previewToImagePoint(
       p,
       sensorOrientation: description.sensorOrientation,
       isFront: description.lensDirection == CameraLensDirection.front,
@@ -402,6 +437,7 @@ class _CameraScreenState extends State<CameraScreen>
   Widget _cameraView(CameraController controller) {
     final screen = MediaQuery.sizeOf(context);
     final rect = _previewRect(screen, controller);
+    _previewAspect = rect.width / rect.height;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -431,6 +467,11 @@ class _CameraScreenState extends State<CameraScreen>
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapDown: (d) => _onTapFocus(d, screen),
+            onDoubleTap: () {
+              if (settings.magicEnabled && settings.tapTriggerEnabled) {
+                _magic.advance();
+              }
+            },
             onScaleStart: (_) => _baseZoom = _zoom,
             onScaleUpdate: (d) {
               if (d.pointerCount >= 2) _setZoom(_baseZoom * d.scale);
