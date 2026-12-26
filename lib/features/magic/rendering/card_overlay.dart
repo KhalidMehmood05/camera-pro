@@ -1,16 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../../settings/services/app_settings.dart';
-import '../engine/homography.dart';
 import '../engine/magic_controller.dart';
 import 'playing_card_widget.dart';
 
-/// Renders the replacement card warped onto the tracked physical card.
-///
-/// [previewRect] is where the camera preview is actually drawn on screen
-/// (cover-cropped), and the controller's corners are normalised to that
-/// rect, so the overlay stays registered with the preview at any screen
-/// aspect ratio.
+/// Fixed-frame overlay (Below-style). The selected card is drawn at the
+/// configured frame, instantly, when a card is presented over it; the
+/// trigger removes it (real card shows) or swaps it for the after card.
+/// In idle nothing is painted except optional subtle alignment corners,
+/// which read as ordinary camera focus marks.
 class CardOverlay extends StatelessWidget {
   const CardOverlay({
     super.key,
@@ -23,72 +21,62 @@ class CardOverlay extends StatelessWidget {
   final AppSettings settings;
   final Rect previewRect;
 
-  // Reference card size the homography maps from (standard 63x88mm ratio).
-  static const _cardSize = Size(252, 352);
+  Rect get _frame {
+    final n = controller.frameRectNormalized(
+      previewRect.width / previewRect.height,
+    );
+    return Rect.fromLTWH(
+      previewRect.left + n.left * previewRect.width,
+      previewRect.top + n.top * previewRect.height,
+      n.width * previewRect.width,
+      n.height * previewRect.height,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
-        final corners = controller.corners;
-        if (!controller.overlayVisible || corners == null) {
-          return const SizedBox.shrink();
-        }
-        final screenCorners = [
-          for (final c in corners)
-            Offset(
-              previewRect.left + c.dx * previewRect.width,
-              previewRect.top + c.dy * previewRect.height,
-            ),
-        ];
-        final oriented = orientCardCorners(
-          screenCorners,
-          flip180: settings.overlayFlip180,
-        );
-        final src = [
-          Offset.zero,
-          Offset(_cardSize.width, 0),
-          Offset(_cardSize.width, _cardSize.height),
-          Offset(0, _cardSize.height),
-        ];
-        final h = solveHomography(src, oriented);
-        if (h == null) return const SizedBox.shrink();
-
-        final revealed = controller.revealed;
-        final card = revealed
-            ? settings.replacementCard
-            : settings.originalCard;
-        // Column-major Matrix4 storage for the row-major homography.
-        final matrix = Matrix4.fromList([
-          h[0], h[3], 0, h[6],
-          h[1], h[4], 0, h[7],
-          0, 0, 1, 0,
-          h[2], h[5], 0, h[8],
-        ]);
+        if (!settings.magicEnabled) return const SizedBox.shrink();
+        final frame = _frame;
         return IgnorePointer(
           child: Stack(
             children: [
-              Positioned(
-                left: 0,
-                top: 0,
-                width: _cardSize.width,
-                height: _cardSize.height,
-                child: Transform(
-                  transform: matrix,
-                  child: AnimatedOpacity(
-                    // Short crossfade sells the transformation and hides
-                    // any sub-pixel registration error at the switch.
-                    opacity: 1,
-                    duration: const Duration(milliseconds: 180),
-                    child: PlayingCardWidget(
-                      card: card,
-                      faceDown: revealed && settings.revealAsBack,
-                      backIsRed: settings.backIsRed,
+              if (settings.showGuide &&
+                  controller.state == PerformanceState.idle)
+                Positioned.fromRect(
+                  rect: frame,
+                  child: const CustomPaint(painter: _GuidePainter()),
+                ),
+              if (controller.overlayVisible)
+                Positioned.fromRect(
+                  rect: frame,
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 160),
+                    switchInCurve: Curves.easeOut,
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: ScaleTransition(
+                        scale: Tween(begin: 0.97, end: 1.0).animate(animation),
+                        child: child,
+                      ),
+                    ),
+                    child: RotatedBox(
+                      key: ValueKey(
+                        '${controller.displayCard.id}-'
+                        '${controller.revealed && settings.revealAsBack}',
+                      ),
+                      quarterTurns: settings.overlayFlip180 ? 2 : 0,
+                      child: PlayingCardWidget(
+                        card: controller.displayCard,
+                        faceDown:
+                            controller.revealed && settings.revealAsBack,
+                        backIsRed: settings.backIsRed,
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         );
@@ -97,8 +85,38 @@ class CardOverlay extends StatelessWidget {
   }
 }
 
-/// Tuning overlay: tracked quad + detector state. Only shown when the
-/// hidden diagnostics setting is on; never during a performance.
+/// Four small corner ticks: where to align the physical card.
+class _GuidePainter extends CustomPainter {
+  const _GuidePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.55)
+      ..strokeWidth = 2.5
+      ..style = PaintingStyle.stroke;
+    const len = 22.0;
+    final corners = [
+      (Offset.zero, const Offset(len, 0), const Offset(0, len)),
+      (Offset(size.width, 0), const Offset(-len, 0), const Offset(0, len)),
+      (Offset(0, size.height), const Offset(len, 0), const Offset(0, -len)),
+      (
+        Offset(size.width, size.height),
+        const Offset(-len, 0),
+        const Offset(0, -len)
+      ),
+    ];
+    for (final (origin, dx, dy) in corners) {
+      canvas.drawLine(origin, origin + dx, paint);
+      canvas.drawLine(origin, origin + dy, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GuidePainter old) => false;
+}
+
+/// Tuning overlay: frame outline + presence state. Hidden-settings only.
 class DiagnosticsOverlay extends StatelessWidget {
   const DiagnosticsOverlay({
     super.key,
@@ -114,22 +132,26 @@ class DiagnosticsOverlay extends StatelessWidget {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
-        final corners = controller.corners;
+        final n = controller.frameRectNormalized(
+          previewRect.width / previewRect.height,
+        );
+        final frame = Rect.fromLTWH(
+          previewRect.left + n.left * previewRect.width,
+          previewRect.top + n.top * previewRect.height,
+          n.width * previewRect.width,
+          n.height * previewRect.height,
+        );
         return IgnorePointer(
           child: Stack(
             children: [
-              if (corners != null)
-                Positioned.fill(
-                  child: CustomPaint(
-                    painter: _QuadPainter([
-                      for (final c in corners)
-                        Offset(
-                          previewRect.left + c.dx * previewRect.width,
-                          previewRect.top + c.dy * previewRect.height,
-                        ),
-                    ]),
+              Positioned.fromRect(
+                rect: frame,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.limeAccent, width: 2),
                   ),
                 ),
+              ),
               Positioned(
                 left: 12,
                 top: 90,
@@ -138,9 +160,10 @@ class DiagnosticsOverlay extends StatelessWidget {
                   child: Padding(
                     padding: const EdgeInsets.all(6),
                     child: Text(
-                      'conf ${controller.confidence.toStringAsFixed(2)} '
-                      'stable ${controller.stableFrames} '
-                      'revealed ${controller.revealed} '
+                      'state ${controller.state.name} '
+                      'mean ${controller.lastMean.toStringAsFixed(0)} '
+                      'base ${controller.baselineMean.toStringAsFixed(0)} '
+                      'diff ${controller.presenceDiff.toStringAsFixed(0)} '
                       'overlay ${controller.overlayVisible}',
                       style: const TextStyle(
                         color: Colors.limeAccent,
@@ -156,29 +179,4 @@ class DiagnosticsOverlay extends StatelessWidget {
       },
     );
   }
-}
-
-class _QuadPainter extends CustomPainter {
-  _QuadPainter(this.points);
-  final List<Offset> points;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.limeAccent
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3;
-    final path = Path()..moveTo(points[0].dx, points[0].dy);
-    for (final p in points.skip(1)) {
-      path.lineTo(p.dx, p.dy);
-    }
-    path.close();
-    canvas.drawPath(path, paint);
-    for (final p in points) {
-      canvas.drawCircle(p, 6, Paint()..color = Colors.redAccent);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_QuadPainter old) => old.points != points;
 }
