@@ -2,12 +2,24 @@ package com.khalid.camera_pro
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.provider.MediaStore
+import android.view.KeyEvent
+import kotlin.math.sqrt
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterActivity(), SensorEventListener {
+    private var performanceChannel: MethodChannel? = null
+    private var performanceActive = false
+    private var shakeEnabled = false
+    private var lastShakeAt = 0L
+    private var lastAccel = 0f
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
@@ -48,6 +60,68 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Performance triggers: volume keys + shake, only while the
+        // concealed performance mode is active. Volume keys are consumed
+        // so no volume UI appears on screen during a performance.
+        performanceChannel = MethodChannel(messenger, PERFORMANCE_CHANNEL)
+        performanceChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setActive" -> {
+                    performanceActive = call.argument<Boolean>("active") ?: false
+                    shakeEnabled = call.argument<Boolean>("shake") ?: false
+                    updateShakeListener()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun updateShakeListener() {
+        val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        sm.unregisterListener(this)
+        if (performanceActive && shakeEnabled) {
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+            }
+        }
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val x = event.values[0]; val y = event.values[1]; val z = event.values[2]
+        val accel = sqrt(x * x + y * y + z * z)
+        val delta = kotlin.math.abs(accel - lastAccel)
+        lastAccel = accel
+        val now = System.currentTimeMillis()
+        if (delta > 12f && now - lastShakeAt > 900) {
+            lastShakeAt = now
+            performanceChannel?.invokeMethod("shake", null)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (performanceActive) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    performanceChannel?.invokeMethod("volumeUp", null)
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    performanceChannel?.invokeMethod("volumeDown", null)
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onDestroy() {
+        val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        sm.unregisterListener(this)
+        super.onDestroy()
     }
 
     private fun openGallery() {
@@ -74,6 +148,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val GALLERY_CHANNEL = "com.khalid.camerapro/gallery"
         private const val SETTINGS_CHANNEL = "com.khalid.camerapro/settings"
+        private const val PERFORMANCE_CHANNEL = "com.khalid.camerapro/performance"
         private const val PREFS_NAME = "FlutterSharedPreferences"
     }
 }
