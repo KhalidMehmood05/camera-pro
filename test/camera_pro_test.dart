@@ -93,9 +93,9 @@ void main() {
       expect(c.state, PerformanceState.idle);
       expect(c.overlayVisible, isFalse);
 
-      feed(c, 210); // card entering: one frame is not enough
+      feed(c, 210); // card entering: movement alone must not show it
       expect(c.overlayVisible, isFalse);
-      feed(c, 210); // second covered frame: selected card appears
+      feed(c, 210, 3); // covered and held stable: selected card appears
       expect(c.state, PerformanceState.presented);
       expect(c.overlayVisible, isTrue);
       expect(c.displayCard.id, s.originalCardId);
@@ -112,7 +112,7 @@ void main() {
       final s = AppSettings()..magicEnabled = true;
       final c = controller(s);
       feed(c, 228, 5); // cream board baseline
-      feed(c, 185, 2); // white card, darker than board from this angle
+      feed(c, 185, 4); // white card, darker than board from this angle
       expect(c.state, PerformanceState.presented);
       expect(c.overlayVisible, isTrue);
     });
@@ -123,7 +123,7 @@ void main() {
         ..revealShowsOriginal = false;
       final c = controller(s);
       feed(c, 80, 3);
-      feed(c, 210, 2);
+      feed(c, 210, 4);
       expect(c.displayCard.id, s.originalCardId);
       c.fireTrigger();
       expect(c.overlayVisible, isTrue);
@@ -144,6 +144,45 @@ void main() {
       c.hide(); // volume down: reset
       expect(c.state, PerformanceState.idle);
       expect(c.overlayVisible, isFalse);
+    });
+
+    test('passing movement never shows the card', () {
+      final s = AppSettings()..magicEnabled = true;
+      final c = controller(s);
+      feed(c, 80, 5); // baseline
+      // Hand/body sweeping through: brightness keeps changing.
+      for (final v in [150, 210, 120, 230, 90, 200, 140, 80]) {
+        feed(c, v);
+        expect(c.overlayVisible, isFalse);
+      }
+      expect(c.state, PerformanceState.idle);
+    });
+
+    test('overlay follows the card when it moves', () {
+      final s = AppSettings()..magicEnabled = true;
+      final c = controller(s);
+      Uint8List cardAt(int shiftX) {
+        final f = frame(80);
+        for (var y = 120; y < 280; y++) {
+          for (var x = 40 + shiftX; x < 160 + shiftX; x++) {
+            f[y * w + x] = 210;
+          }
+        }
+        return f;
+      }
+
+      void feedBytes(Uint8List f, [int times = 1]) {
+        for (var i = 0; i < times; i++) {
+          c.processFrame(f, w, h, w, (p) => p, previewAspect: w / h);
+        }
+      }
+
+      feedBytes(frame(80), 5);
+      feedBytes(cardAt(0), 5);
+      expect(c.state, PerformanceState.presented);
+      expect(c.overlayOffset.dx.abs(), lessThan(0.02));
+      feedBytes(cardAt(16), 6); // card moves right
+      expect(c.overlayOffset.dx, greaterThan(0.03));
     });
 
     test('disabled performance mode never paints', () {
