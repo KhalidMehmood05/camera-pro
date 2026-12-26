@@ -97,7 +97,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ListTile(
               leading: const Icon(Icons.camera_alt_outlined),
               title: const Text('Camera Pro'),
-              subtitle: const Text('Version 1.0.0'),
+              subtitle: const Text('Version 1.1.0'),
               onTap: _onVersionTap,
             ),
           ],
